@@ -1,3 +1,9 @@
+## [1.6.0](https://github.com/ExaDev/merge-when/compare/v1.5.4...v1.6.0) (2026-12-21)
+
+### Features
+
+- merge a behind pull request with a merge commit on its base ([12f6157](https://github.com/ExaDev/merge-when/commit/12f6157383922866f3de228e4323107994618b36))
+
 ## [1.5.4](https://github.com/ExaDev/merge-when/compare/v1.5.3...v1.5.4) (2026-11-30)
 
 ## [1.5.3](https://github.com/ExaDev/merge-when/compare/v1.5.2...v1.5.3) (2026-11-26)

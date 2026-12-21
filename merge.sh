@@ -23,6 +23,7 @@
 #   UPDATE_BEHIND true to bring a fast-forward pull request that is behind its base up to date and push the result to its branch (never a fork's), instead of leaving it: by a rebase, or by merging the base in when the pull request holds merge commits, which a rebase would drop
 #   RERUN_LOST_RUNNERS  for merge: how many times a workflow run may be re-run because a runner was lost (0 or unset: never). A run that did not succeed has its failed and cancelled jobs' annotations read, and its failed jobs are re-run only when every one of them was lost to the runner; the pull requests are then left for the re-run's own completion to merge
 #   RUN_ID        the workflow run whose jobs are read, from the workflow_run event; required with RERUN_LOST_RUNNERS, and the token that reads pull requests (GH_TOKEN) needs actions: write to re-run it
+#   MERGE_BEHIND  true to merge a fast-forward pull request that is behind its base by pushing a merge commit of its head onto the base branch (base first parent, head second), instead of leaving it or updating it; one that doesn't merge cleanly, or whose base keeps moving under the push, is left to UPDATE_BEHIND. The pull request's own checks are not run on the combined tree, so the base branch's checks are what test it
 #   ALLOW_MERGE_COMMITS true to fast-forward a pull request that holds merge commits, which puts them on the base branch, instead of refusing it; only for merge-method fast-forward
 set -euo pipefail
 
@@ -54,6 +55,7 @@ case "$THEN" in
         : "${MERGE_TOKEN:?a merge token is required for merge-method $MERGE_METHOD}"
         [ -z "${SSH_KEY-}" ] || fail "ssh-key is only used by merge-method fast-forward."
         [ "${ALLOW_MERGE_COMMITS-false}" = false ] || fail "allow-merge-commits is only used by merge-method fast-forward."
+        [ "${MERGE_BEHIND-false}" = false ] || fail "merge-behind is only used by merge-method fast-forward."
         ;;
       fast-forward)
         { [ -z "${MERGE_TOKEN-}" ] || [ -z "${SSH_KEY-}" ]; } || fail "Give fast-forward one credential, a token or an ssh-key, not both."
@@ -71,6 +73,7 @@ case "$THEN" in
     [ -z "${SSH_KEY-}" ] || fail "ssh-key is only used by then: merge with merge-method fast-forward."
     [ "${UPDATE_BEHIND-false}" = false ] || fail "update-behind is only used by then: merge with merge-method fast-forward."
     [ "${ALLOW_MERGE_COMMITS-false}" = false ] || fail "allow-merge-commits is only used by then: merge with merge-method fast-forward."
+    [ "${MERGE_BEHIND-false}" = false ] || fail "merge-behind is only used by then: merge with merge-method fast-forward."
     # GitHub starts no workflow from an event caused by GITHUB_TOKEN, so marking a pull request ready with it would never trigger the ready_for_review runs that act on it next.
     [ -n "${MERGE_TOKEN-}" ] || fail "then: ready needs merge-token or app-id, so the ready_for_review event starts workflows, which GITHUB_TOKEN can't."
     ;;
@@ -78,6 +81,7 @@ case "$THEN" in
     [ -z "${MERGE_METHOD-}" ] || fail "merge-method is only used by then: merge."
     [ "${UPDATE_BEHIND-false}" = false ] || fail "update-behind is only used by then: merge with merge-method fast-forward."
     [ "${ALLOW_MERGE_COMMITS-false}" = false ] || fail "allow-merge-commits is only used by then: merge with merge-method fast-forward."
+    [ "${MERGE_BEHIND-false}" = false ] || fail "merge-behind is only used by then: merge with merge-method fast-forward."
     { [ -z "${MERGE_TOKEN-}" ] || [ -z "${SSH_KEY-}" ]; } || fail "Give then: linearise one credential, a token or an ssh-key, not both."
     # GitHub starts no workflow from a push made with GITHUB_TOKEN, so the rewritten branch would never get the CI run that decides whether it merges.
     { [ -n "${MERGE_TOKEN-}" ] || [ -n "${SSH_KEY-}" ]; } || fail "then: linearise needs merge-token, app-id or ssh-key, so the push starts CI, which GITHUB_TOKEN can't."
@@ -86,6 +90,7 @@ case "$THEN" in
     [ -z "${MERGE_METHOD-}" ] || fail "merge-method is only used by then: merge."
     [ "${UPDATE_BEHIND-false}" = false ] || fail "update-behind is only used by then: merge with merge-method fast-forward."
     [ "${ALLOW_MERGE_COMMITS-false}" = false ] || fail "allow-merge-commits is only used by then: merge with merge-method fast-forward."
+    [ "${MERGE_BEHIND-false}" = false ] || fail "merge-behind is only used by then: merge with merge-method fast-forward."
     { [ -z "${MERGE_TOKEN-}" ] || [ -z "${SSH_KEY-}" ]; } || fail "Give then: rebase one credential, a token or an ssh-key, not both."
     # GitHub starts no workflow from a push made with GITHUB_TOKEN, so the rebased branch would never get the CI run that decides whether it merges.
     { [ -n "${MERGE_TOKEN-}" ] || [ -n "${SSH_KEY-}" ]; } || fail "then: rebase needs merge-token, app-id or ssh-key, so the push starts CI, which GITHUB_TOKEN can't."
@@ -125,6 +130,11 @@ git_remote() {
     attempt=$((attempt + 1))
   done
 }
+
+# How many merge commits are built and pushed for one pull request while its base keeps moving under the push, before it is left to update-behind.
+MERGE_ATTEMPTS=3
+# Who the commits this script makes are by: a rebased or merged branch, or a merge commit on the base.
+identity=(-c user.name=github-actions[bot] -c user.email=github-actions[bot]@users.noreply.github.com)
 
 # Returns 0 when commit $1 is an ancestor of commit $2 in $work and 1 when it is not. Any other answer from git settles neither, so it ends the run.
 is_ancestor() {
@@ -188,6 +198,68 @@ holds() {
     # when-core rejects an unknown condition before this script runs; one reaching here must still never hold vacuously.
     *) fail "Unknown condition: \"$condition\"." ;;
   esac
+}
+
+# Pushes a merge commit of $HEAD_SHA onto refs/remotes/base, as fetched into $work, to the base branch $base for pull request $number. The base is the first parent, so the base branch's first-parent history stays its own. The push is not forced, so it fails when the base has moved since the fetch; the base is then fetched again and the merge rebuilt on it, up to MERGE_ATTEMPTS times in all. Sets merge_result to merged, landed (the head reached the base some other way), conflict or raced (the base kept moving), since the caller must not test the function's status in a condition, where errexit would be off for everything it runs. A push refused while the base stayed put ends the run.
+merge_into_base() {
+  local attempt=1 code parent tree commit
+  while true; do
+    parent=$(git -C "$work" rev-parse refs/remotes/base)
+    code=0
+    tree=$(git -C "$work" merge-tree --write-tree refs/remotes/base "$HEAD_SHA") || code=$?
+    # merge-tree exits 1 for a conflict and above 1 when it could not merge at all.
+    if [ "$code" = 1 ]; then
+      merge_result=conflict
+      return 0
+    fi
+    [ "$code" = 0 ] || exit "$code"
+    commit=$(git -C "$work" "${identity[@]}" commit-tree "$tree" -p "$parent" -p "$HEAD_SHA" -m "Merge pull request #$number from $head_ref")
+    code=0
+    git_remote push -q "$remote" "$commit:refs/heads/$base" || code=$?
+    if [ "$code" = 0 ]; then
+      merge_result=merged
+      return 0
+    fi
+    git_remote fetch -q "$remote" "+refs/heads/$base:refs/remotes/base"
+    if is_ancestor "$HEAD_SHA" refs/remotes/base; then
+      merge_result=landed
+      return 0
+    fi
+    [ "$(git -C "$work" rev-parse refs/remotes/base)" != "$parent" ] || fail "#$number's merge commit could not be pushed to $base, which has not moved; git's error is above."
+    if [ "$attempt" -ge "$MERGE_ATTEMPTS" ]; then
+      merge_result=raced
+      return 0
+    fi
+    echo "$base moved while #$number was being merged into it; merging it again onto the new $base."
+    attempt=$((attempt + 1))
+  done
+}
+
+# Brings pull request $number, which is behind its base $base, up to date when UPDATE_BEHIND is true and it isn't from a fork, by pushing to its branch in $work: a rebase, or a merge of the base when it holds merge commits ($has_merge_commits). Otherwise says why it was left.
+update_behind() {
+  if [ "${UPDATE_BEHIND-}" != true ]; then
+    echo "#$number can't be fast-forwarded onto $base; it needs updating first."
+  elif [ "$(jq -r '.isCrossRepository' <<<"$pr")" = "true" ]; then
+    echo "#$number is behind $base but comes from a fork, so its branch can't be updated."
+  else
+    git -C "$work" checkout -q --detach "$HEAD_SHA"
+    if [ "$has_merge_commits" = true ]; then
+      # A rebase drops merge commits, and with them the content a subtree merge brought, so the base is merged into the branch instead and the branch only grows.
+      if git -C "$work" "${identity[@]}" merge -q --no-edit refs/remotes/base; then
+        git_remote push -q "$remote" "HEAD:refs/heads/$head_ref" "--force-with-lease=refs/heads/$head_ref:$HEAD_SHA"
+        echo "#$number was behind $base; merged $base into it, and CI will run on the new head."
+      else
+        git -C "$work" merge --abort
+        echo "#$number is behind $base and doesn't merge cleanly; it needs updating by hand."
+      fi
+    elif git -C "$work" "${identity[@]}" rebase -q refs/remotes/base; then
+      git_remote push -q "$remote" "HEAD:refs/heads/$head_ref" "--force-with-lease=refs/heads/$head_ref:$HEAD_SHA"
+      echo "#$number was behind $base; rebased it, and CI will run on the new head."
+    else
+      git -C "$work" rebase --abort
+      echo "#$number is behind $base and doesn't rebase cleanly; it needs updating by hand."
+    fi
+  fi
 }
 
 # Echoes one step summary line for a job, and appends it to the step summary.
@@ -329,7 +401,7 @@ for number in $pulls; do
       # A rebase drops the merge commits and replays the rest, so a conflict resolved inside a merge would be lost. The branch is rewritten only when the result has the tree merging the head into the base would give, which is the proof that nothing the merge commits carried was lost.
       if merged=$(git -C "$work" merge-tree --write-tree refs/remotes/base "$HEAD_SHA") &&
         git -C "$work" checkout -q --detach "$HEAD_SHA" &&
-        git -C "$work" -c user.name=github-actions[bot] -c user.email=github-actions[bot]@users.noreply.github.com rebase -q refs/remotes/base &&
+        git -C "$work" "${identity[@]}" rebase -q refs/remotes/base &&
         [ "$(git -C "$work" rev-parse 'HEAD^{tree}')" = "$merged" ]; then
         git_remote push -q "$remote" "HEAD:refs/heads/$head_ref" "--force-with-lease=refs/heads/$head_ref:$HEAD_SHA"
         echo "#$number had merge commits; rebased it onto $base, and CI will run on the new head."
@@ -360,7 +432,7 @@ for number in $pulls; do
       echo "#$number has merge commits, which a rebase would drop; linearise it first."
     else
       git -C "$work" checkout -q --detach "$HEAD_SHA"
-      if git -C "$work" -c user.name=github-actions[bot] -c user.email=github-actions[bot]@users.noreply.github.com rebase -q refs/remotes/base; then
+      if git -C "$work" "${identity[@]}" rebase -q refs/remotes/base; then
         git_remote push -q "$remote" "HEAD:refs/heads/$head_ref" "--force-with-lease=refs/heads/$head_ref:$HEAD_SHA"
         echo "#$number was behind $base; rebased it, and CI will run on the new head."
       else
@@ -385,6 +457,7 @@ for number in $pulls; do
 
   if [ "$MERGE_METHOD" = fast-forward ]; then
     base=$(jq -r '.baseRefName' <<<"$pr")
+    head_ref=$(jq -r '.headRefName' <<<"$pr")
     work=$(mktemp -d)
     git -C "$work" init -q
     git_remote fetch -q "$remote" "refs/pull/$number/head" "refs/heads/$base:refs/remotes/base"
@@ -405,30 +478,22 @@ for number in $pulls; do
         echo "#$number's head is already on $base."
       elif is_ancestor refs/remotes/base "$HEAD_SHA"; then
         fail "#$number could not be pushed to $base, and it isn't behind $base; git's error is above."
-      elif [ "${UPDATE_BEHIND-}" != true ]; then
-        echo "#$number can't be fast-forwarded onto $base; it needs updating first."
-      elif [ "$(jq -r '.isCrossRepository' <<<"$pr")" = "true" ]; then
-        echo "#$number is behind $base but comes from a fork, so its branch can't be updated."
+      elif [ "${MERGE_BEHIND-}" = true ]; then
+        merge_into_base
+        case "$merge_result" in
+          merged) echo "Merged #$number into $base with a merge commit, since it was behind; $base's own checks test the combined tree." ;;
+          landed) echo "#$number's head is already on $base." ;;
+          conflict)
+            echo "#$number doesn't merge cleanly into $base."
+            update_behind
+            ;;
+          raced)
+            echo "$base kept moving while #$number was being merged into it."
+            update_behind
+            ;;
+        esac
       else
-        head_ref=$(jq -r '.headRefName' <<<"$pr")
-        git -C "$work" checkout -q --detach "$HEAD_SHA"
-        identity=(-c user.name=github-actions[bot] -c user.email=github-actions[bot]@users.noreply.github.com)
-        if [ "$has_merge_commits" = true ]; then
-          # A rebase drops merge commits, and with them the content a subtree merge brought, so the base is merged into the branch instead and the branch only grows.
-          if git -C "$work" "${identity[@]}" merge -q --no-edit refs/remotes/base; then
-            git_remote push -q "$remote" "HEAD:refs/heads/$head_ref" "--force-with-lease=refs/heads/$head_ref:$HEAD_SHA"
-            echo "#$number was behind $base; merged $base into it, and CI will run on the new head."
-          else
-            git -C "$work" merge --abort
-            echo "#$number is behind $base and doesn't merge cleanly; it needs updating by hand."
-          fi
-        elif git -C "$work" "${identity[@]}" rebase -q refs/remotes/base; then
-          git_remote push -q "$remote" "HEAD:refs/heads/$head_ref" "--force-with-lease=refs/heads/$head_ref:$HEAD_SHA"
-          echo "#$number was behind $base; rebased it, and CI will run on the new head."
-        else
-          git -C "$work" rebase --abort
-          echo "#$number is behind $base and doesn't rebase cleanly; it needs updating by hand."
-        fi
+        update_behind
       fi
       rm -rf "$work"
       continue

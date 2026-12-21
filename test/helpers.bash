@@ -13,8 +13,8 @@ setup() {
 
   export GH_TOKEN=read REPO=o/r HEAD_SHA=abc THEN=merge MERGE_METHOD=rebase MERGE_TOKEN=write
   export WHEN=$'label: automerge\ncheck: Required checks\nnot-draft\nthreads-resolved'
-  unset SSH_KEY UPDATE_BEHIND ALLOW_MERGE_COMMITS RERUN_LOST_RUNNERS RUN_ID
-  unset BASE_MOVED HEAD_ON_BASE ANCESTRY_FAILS PUSH_ERROR PUSH_ERROR_TIMES FETCH_ERROR FETCH_ERROR_TIMES
+  unset SSH_KEY UPDATE_BEHIND MERGE_BEHIND ALLOW_MERGE_COMMITS RERUN_LOST_RUNNERS RUN_ID
+  unset BASE_MOVED HEAD_ON_BASE ANCESTRY_FAILS PUSH_ERROR PUSH_ERROR_TIMES FETCH_ERROR FETCH_ERROR_TIMES BASE_RACES MERGE_TREE_FAILS MERGE_COMMITS REBASE_FAILS MERGE_FAILS
   export GITHUB_STEP_SUMMARY="$BATS_TEST_TMPDIR/summary"
   : >"$GITHUB_STEP_SUMMARY"
 }
@@ -44,7 +44,7 @@ case "$1 $2" in
   *) echo "unexpected gh call: $*" >&2; exit 99 ;;
 esac
 STUB
-  # Records pushes. BASE_MOVED makes the base hold commits the head lacks, so a push onto it is rejected as GitHub would; HEAD_ON_BASE makes the base already contain the head. PUSH_ERROR and FETCH_ERROR fail that command with the given stderr, every time or only the first PUSH_ERROR_TIMES or FETCH_ERROR_TIMES times.
+  # Records pushes. BASE_MOVED makes the base hold commits the head lacks, so a push of the head onto it is rejected as GitHub would; HEAD_ON_BASE makes the base already contain the head. A merge commit (merge1, from commit-tree) is pushed onto the base unless BASE_RACES is set: the first BASE_RACES such pushes are rejected and each moves the base on, which rev-parse of refs/remotes/base then reports (base1, base2 and so on). PUSH_ERROR and FETCH_ERROR fail that command with the given stderr, every time or only the first PUSH_ERROR_TIMES or FETCH_ERROR_TIMES times.
   cat >"$STUB_DIR/git" <<'STUB'
 #!/usr/bin/env bash
 shift 2 # -C <dir>
@@ -70,12 +70,25 @@ case "$1" in
     if [ "$3" = refs/remotes/base ]; then [ -z "${BASE_MOVED-}" ] || exit 1; else [ -n "${HEAD_ON_BASE-}" ] || exit 1; fi
     ;;
   merge-tree) if [ -n "${MERGE_TREE_FAILS-}" ]; then exit 1; fi; echo "${MERGE_TREE-tree1}" ;;
-  rev-parse) echo "${REBASED_TREE-tree1}" ;;
+  rev-parse)
+    if [ "$2" = refs/remotes/base ]; then echo "base$(($(cat "$BATS_TEST_TMPDIR/base_moves" 2>/dev/null || echo 0) + 1))"; else echo "${REBASED_TREE-tree1}"; fi
+    ;;
+  commit-tree) echo "commit-tree ${*:2}" >>"$MERGE_LOG"; echo merge1 ;;
   rebase) if [ -n "${REBASE_FAILS-}" ] && [ "$2" != --abort ]; then exit 1; fi ;;
   merge) echo "merge ${*:2}" >>"$MERGE_LOG"; if [ -n "${MERGE_FAILS-}" ] && [ "$2" != --abort ]; then exit 1; fi ;;
   push)
     injected push "${PUSH_ERROR-}" "${PUSH_ERROR_TIMES-}"
-    case "$*" in *refs/heads/main) if [ -n "${BASE_MOVED-}" ]; then echo " ! [rejected] abc -> main (non-fast-forward)" >&2; exit 1; fi ;; esac
+    case "$*" in
+      *" merge1:refs/heads/main")
+        moves=$(cat "$BATS_TEST_TMPDIR/base_moves" 2>/dev/null || echo 0)
+        if [ "$moves" -lt "${BASE_RACES-0}" ]; then
+          echo $((moves + 1)) >"$BATS_TEST_TMPDIR/base_moves"
+          echo " ! [rejected] merge1 -> main (fetch first)" >&2
+          exit 1
+        fi
+        ;;
+      *refs/heads/main) if [ -n "${BASE_MOVED-}" ]; then echo " ! [rejected] abc -> main (non-fast-forward)" >&2; exit 1; fi ;;
+    esac
     echo "push ${*:3}" >>"$MERGE_LOG"
     ;;
   *) echo "unexpected git call: $*" >&2; exit 99 ;;

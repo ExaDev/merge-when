@@ -1,3 +1,9 @@
+## [1.6.2](https://github.com/ExaDev/merge-when/compare/v1.6.1...v1.6.2) (2026-12-22)
+
+### Bug Fixes
+
+- give up on an ssh connection that stalls, so the fetch or push is retried ([e070293](https://github.com/ExaDev/merge-when/commit/e070293fed9728a25abccf33036c6acedeaba348))
+
 ## [1.6.1](https://github.com/ExaDev/merge-when/compare/v1.6.0...v1.6.1) (2026-12-22)
 
 ### Bug Fixes

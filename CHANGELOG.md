@@ -1,3 +1,9 @@
+## [1.6.1](https://github.com/ExaDev/merge-when/compare/v1.6.0...v1.6.1) (2026-12-22)
+
+### Bug Fixes
+
+- merge on an event that names no run when rerun-lost-runners is set ([4ba2748](https://github.com/ExaDev/merge-when/commit/4ba2748a3ed4e145eaec9f3129ef6cf03ed24db9))
+
 ## [1.6.0](https://github.com/ExaDev/merge-when/compare/v1.5.4...v1.6.0) (2026-12-21)
 
 ### Features

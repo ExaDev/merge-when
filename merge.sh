@@ -113,7 +113,7 @@ name="${REPO##*/}"
 GIT_ATTEMPTS=3
 GIT_RETRY_DELAY=5
 # What ssh and git write when the connection failed, as opposed to the remote answering and refusing. "Could not read from remote repository" is not here, because a refused credential ends with it too.
-transport_failure='Connection (closed|reset|refused|timed out)|Operation timed out|kex_exchange_identification|ssh: connect to host|Could not resolve host|Failed to connect to|Broken pipe|remote end hung up|early EOF|RPC failed|returned error: 5[0-9][0-9]|SSL_ERROR_SYSCALL|GnuTLS recv error'
+transport_failure='Connection (closed|reset|refused|timed out)|Timeout, server .* not responding|Operation timed out|kex_exchange_identification|ssh: connect to host|Could not resolve host|Failed to connect to|Broken pipe|remote end hung up|early EOF|RPC failed|returned error: 5[0-9][0-9]|SSL_ERROR_SYSCALL|GnuTLS recv error'
 
 # Runs a fetch or push in $work with the push credential, writing git's output to stderr. A transport failure is tried again, up to GIT_ATTEMPTS times in all, which is safe because a push that reached the remote before the connection failed is up to date when repeated. Returns git's status from the last try.
 git_remote() {
@@ -333,7 +333,8 @@ if [ "${MERGE_METHOD-}" = fast-forward ] || [ "$THEN" = linearise ] || [ "$THEN"
     trap 'rm -f "$key_file"' EXIT
     chmod 600 "$key_file"
     printf '%s\n' "$SSH_KEY" >"$key_file"
-    export GIT_SSH_COMMAND="ssh -i $key_file -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+    # ssh waits indefinitely on a connection that has gone quiet, so these limits end it and git_remote tries again, rather than the job running into its own timeout.
+    export GIT_SSH_COMMAND="ssh -i $key_file -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=3"
     remote="git@github.com:$REPO.git"
     git_auth=()
   else

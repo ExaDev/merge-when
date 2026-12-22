@@ -61,6 +61,7 @@ injected() {
     exit 128
   fi
 }
+[ -z "${GIT_SSH_COMMAND-}" ] || echo "ssh $GIT_SSH_COMMAND" >>"$MERGE_LOG"
 case "$1" in
   init | checkout) ;;
   fetch) injected fetch "${FETCH_ERROR-}" "${FETCH_ERROR_TIMES-}" ;;

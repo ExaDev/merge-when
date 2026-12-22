@@ -100,3 +100,21 @@ attempts() { grep -c "^attempt $1\$" "$MERGE_LOG"; }
   assert_output --partial "$dropped"
   refute_output --partial "rebased it"
 }
+
+@test "ssh gives up on a connection that stalls, so the fetch or push can be tried again" {
+  setup_fast_forward
+  run_merge
+  assert_success
+  run grep -m1 '^ssh ' "$MERGE_LOG"
+  assert_output --partial "-o ConnectTimeout="
+  assert_output --partial "-o ServerAliveInterval="
+  assert_output --partial "-o ServerAliveCountMax="
+}
+
+@test "a push whose server stops answering is tried again" {
+  setup_fast_forward
+  PUSH_ERROR="Timeout, server github.com not responding." PUSH_ERROR_TIMES=1 run_merge
+  assert_success
+  assert_output --partial "Merged #7."
+  assert_equal "$(attempts push)" 2
+}

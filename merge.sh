@@ -22,7 +22,7 @@
 #   SSH_KEY       the private half of a write deploy key, for fast-forward, linearise and rebase only
 #   UPDATE_BEHIND true to bring a fast-forward pull request that is behind its base up to date and push the result to its branch (never a fork's), instead of leaving it: by a rebase, or by merging the base in when the pull request holds merge commits, which a rebase would drop
 #   RERUN_LOST_RUNNERS  for merge: how many times a workflow run may be re-run because a runner was lost (0 or unset: never). A run that did not succeed has its failed and cancelled jobs' annotations read, and its failed jobs are re-run only when every one of them was lost to the runner; the pull requests are then left for the re-run's own completion to merge
-#   RUN_ID        the workflow run whose jobs are read, from the workflow_run event; required with RERUN_LOST_RUNNERS, and the token that reads pull requests (GH_TOKEN) needs actions: write to re-run it
+#   RUN_ID        the workflow run whose jobs are read, from the workflow_run event. Empty on any other event (a label added, say), where RERUN_LOST_RUNNERS has no run to act on and the merge goes on as without it. The token that reads pull requests (GH_TOKEN) needs actions: write to re-run a run
 #   MERGE_BEHIND  true to merge a fast-forward pull request that is behind its base by pushing a merge commit of its head onto the base branch (base first parent, head second), instead of leaving it or updating it; one that doesn't merge cleanly, or whose base keeps moving under the push, is left to UPDATE_BEHIND. The pull request's own checks are not run on the combined tree, so the base branch's checks are what test it
 #   ALLOW_MERGE_COMMITS true to fast-forward a pull request that holds merge commits, which puts them on the base branch, instead of refusing it; only for merge-method fast-forward
 set -euo pipefail
@@ -103,7 +103,6 @@ case "${RERUN_LOST_RUNNERS:-0}" in
   *[!0-9]*) fail "rerun-lost-runners must be a whole number, not \"$RERUN_LOST_RUNNERS\"." ;;
   *)
     [ "$THEN" = merge ] || fail "rerun-lost-runners is only used by then: merge."
-    [ -n "${RUN_ID-}" ] || fail "rerun-lost-runners needs a workflow_run event, whose run it re-runs."
     ;;
 esac
 
@@ -344,8 +343,8 @@ if [ "${MERGE_METHOD-}" = fast-forward ] || [ "$THEN" = linearise ] || [ "$THEN"
   fi
 fi
 
-# A run that did not succeed has nothing to merge, whatever was done about it.
-if [ "${RERUN_LOST_RUNNERS:-0}" != 0 ]; then
+# A run that did not succeed has nothing to merge, whatever was done about it. An event that names no run has none to re-run, and the conditions alone decide the merge.
+if [ "${RERUN_LOST_RUNNERS:-0}" != 0 ] && [ -n "${RUN_ID-}" ]; then
   rerun_lost_runners
   [ "$run_succeeded" = true ] || exit 0
 fi

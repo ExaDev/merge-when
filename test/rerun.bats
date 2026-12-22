@@ -132,11 +132,20 @@ reran() { grep -q '^rerun ' "$MERGE_LOG"; }
   assert_output --partial "rerun-lost-runners must be a whole number"
 }
 
-@test "a limit without a workflow run to look at is rejected" {
+@test "an event with no workflow run re-runs nothing and merges as usual" {
   setup_run
-  RUN_ID= rerun
-  assert_failure
-  assert_output --partial "rerun-lost-runners needs a workflow_run event"
+  RUN_ID= ANNOTATIONS_1=$LOST ANNOTATIONS_3=$LOST rerun
+  assert_success
+  ! reran
+  assert_output --partial "Merged #7."
+}
+
+@test "an event with no workflow run still needs the pull request's checks" {
+  setup_run
+  RUN_ID= CHECK_PASSED=0 rerun
+  assert_success
+  ! reran
+  refute_output --partial "Merged #7."
 }
 
 @test "a limit is rejected with an effect other than merge" {

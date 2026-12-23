@@ -115,7 +115,17 @@ GIT_RETRY_DELAY=5
 # What ssh and git write when the connection failed, as opposed to the remote answering and refusing. "Could not read from remote repository" is not here, because a refused credential ends with it too.
 transport_failure='Connection (closed|reset|refused|timed out)|Timeout, server .* not responding|Operation timed out|kex_exchange_identification|ssh: connect to host|Could not resolve host|Failed to connect to|Broken pipe|remote end hung up|early EOF|RPC failed|returned error: 5[0-9][0-9]|SSL_ERROR_SYSCALL|GnuTLS recv error'
 
-# Runs a fetch or push in $work with the push credential, writing git's output to stderr. A transport failure is tried again, up to GIT_ATTEMPTS times in all, which is safe because a push that reached the remote before the connection failed is up to date when repeated. Returns git's status from the last try.
+# Moves GIT_SSH_COMMAND between port 22 and port 443 (https://docs.github.com/en/authentication/troubleshooting-ssh/using-ssh-over-the-https-port). Does nothing for a push over HTTPS. HostKeyAlias holds the second endpoint to the host key known for github.com.
+switch_ssh_port() {
+  [ -n "${ssh_command-}" ] || return 0
+  if [ "$GIT_SSH_COMMAND" = "$ssh_command" ]; then
+    export GIT_SSH_COMMAND="$ssh_command -o HostName=ssh.github.com -o Port=443 -o HostKeyAlias=github.com"
+  else
+    export GIT_SSH_COMMAND="$ssh_command"
+  fi
+}
+
+# Runs a fetch or push in $work with the push credential, writing git's output to stderr. A transport failure is tried again, up to GIT_ATTEMPTS times in all, which is safe because a push that reached the remote before the connection failed is up to date when repeated. Over SSH each new try uses GitHub's other SSH port, since a runner can lose its route to port 22 for longer than all the tries last, and the port that last connected is kept for the rest of the run. Returns git's status from the last try.
 git_remote() {
   local attempt=1 code output
   while true; do
@@ -125,6 +135,7 @@ git_remote() {
     [ "$code" != 0 ] || return 0
     { [ "$attempt" -lt "$GIT_ATTEMPTS" ] && [[ "$output" =~ $transport_failure ]]; } || return "$code"
     echo "git $1 lost its connection on try $attempt of $GIT_ATTEMPTS; trying again." >&2
+    switch_ssh_port
     sleep "$((attempt * GIT_RETRY_DELAY))"
     attempt=$((attempt + 1))
   done
@@ -334,7 +345,8 @@ if [ "${MERGE_METHOD-}" = fast-forward ] || [ "$THEN" = linearise ] || [ "$THEN"
     chmod 600 "$key_file"
     printf '%s\n' "$SSH_KEY" >"$key_file"
     # ssh waits indefinitely on a connection that has gone quiet, so these limits end it and git_remote tries again, rather than the job running into its own timeout.
-    export GIT_SSH_COMMAND="ssh -i $key_file -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=3"
+    ssh_command="ssh -i $key_file -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=3"
+    export GIT_SSH_COMMAND="$ssh_command"
     remote="git@github.com:$REPO.git"
     git_auth=()
   else

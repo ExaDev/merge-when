@@ -14,7 +14,7 @@ setup() {
   export GH_TOKEN=read REPO=o/r HEAD_SHA=abc THEN=merge MERGE_METHOD=rebase MERGE_TOKEN=write
   export WHEN=$'label: automerge\ncheck: Required checks\nnot-draft\nthreads-resolved'
   unset SSH_KEY UPDATE_BEHIND MERGE_BEHIND ALLOW_MERGE_COMMITS RERUN_LOST_RUNNERS RUN_ID
-  unset BASE_MOVED HEAD_ON_BASE ANCESTRY_FAILS PUSH_ERROR PUSH_ERROR_TIMES FETCH_ERROR FETCH_ERROR_TIMES BASE_RACES MERGE_TREE_FAILS MERGE_COMMITS REBASE_FAILS MERGE_FAILS
+  unset BASE_MOVED HEAD_ON_BASE ANCESTRY_FAILS PUSH_ERROR PUSH_ERROR_TIMES FETCH_ERROR FETCH_ERROR_TIMES SSH_22_BLOCKED SSH_443_BLOCKED BASE_RACES MERGE_TREE_FAILS MERGE_COMMITS REBASE_FAILS MERGE_FAILS
   export GITHUB_STEP_SUMMARY="$BATS_TEST_TMPDIR/summary"
   : >"$GITHUB_STEP_SUMMARY"
 }
@@ -62,6 +62,16 @@ injected() {
   fi
 }
 [ -z "${GIT_SSH_COMMAND-}" ] || echo "ssh $GIT_SSH_COMMAND" >>"$MERGE_LOG"
+# A fetch or push over SSH goes to port 443 when the ssh command says so and to port 22 otherwise. SSH_22_BLOCKED and SSH_443_BLOCKED time out every connection to that port.
+if [ -n "${GIT_SSH_COMMAND-}" ] && { [ "$1" = fetch ] || [ "$1" = push ]; }; then
+  port=22 blocked="${SSH_22_BLOCKED-}"
+  if [[ "$GIT_SSH_COMMAND" == *"Port=443"* ]]; then port=443 blocked="${SSH_443_BLOCKED-}"; fi
+  echo "route:$1:$port" >>"$MERGE_LOG"
+  if [ -n "$blocked" ]; then
+    printf 'ssh: connect to host github.com port %s: Connection timed out\nfatal: Could not read from remote repository.\n' "$port" >&2
+    exit 128
+  fi
+fi
 case "$1" in
   init | checkout) ;;
   fetch) injected fetch "${FETCH_ERROR-}" "${FETCH_ERROR_TIMES-}" ;;

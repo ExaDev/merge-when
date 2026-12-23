@@ -118,3 +118,32 @@ attempts() { grep -c "^attempt $1\$" "$MERGE_LOG"; }
   assert_output --partial "Merged #7."
   assert_equal "$(attempts push)" 2
 }
+
+routes() { grep '^route:' "$MERGE_LOG" | cut -d: -f2- | tr ':' ' ' | paste -sd, -; }
+
+@test "a merge goes through over port 443 when port 22 times out, and later operations stay there" {
+  setup_fast_forward
+  SSH_22_BLOCKED=1 BASE_MOVED=1 MERGE_BEHIND=true run_merge
+  assert_success
+  assert_output --partial "Merged #7 into main"
+  assert_equal "$(routes)" "fetch 22,fetch 443,push 443,fetch 443,push 443"
+  run grep -m1 'Port=443' "$MERGE_LOG"
+  assert_output --partial "-o HostName=ssh.github.com"
+  assert_output --partial "-o HostKeyAlias=github.com"
+}
+
+@test "a run that can reach GitHub on neither port fails with git's error after trying both" {
+  setup_fast_forward
+  SSH_22_BLOCKED=1 SSH_443_BLOCKED=1 run_merge
+  assert_failure
+  assert_output --partial "Connection timed out"
+  refute_output --partial "Merged #7"
+  assert_equal "$(routes)" "fetch 22,fetch 443,fetch 22"
+}
+
+@test "a refused credential changes neither the port nor the number of tries" {
+  setup_fast_forward
+  PUSH_ERROR="$denied" run_merge
+  assert_failure
+  assert_equal "$(routes)" "fetch 22,push 22,fetch 22"
+}

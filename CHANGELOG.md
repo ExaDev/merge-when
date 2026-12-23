@@ -1,3 +1,10 @@
+## [1.6.3](https://github.com/ExaDev/merge-when/compare/v1.6.2...v1.6.3) (2026-12-23)
+
+### Bug Fixes
+
+- leave a pull request whose checked head was replaced to the next run ([19a7166](https://github.com/ExaDev/merge-when/commit/19a71663812c5c2c267e8bbe00fdf2317fc6d3d4))
+- reach GitHub over port 443 when port 22 cannot be reached ([8007607](https://github.com/ExaDev/merge-when/commit/800760778f8e70f1208a98f6c002db140269df9e))
+
 ## [1.6.2](https://github.com/ExaDev/merge-when/compare/v1.6.1...v1.6.2) (2026-12-22)
 
 ### Bug Fixes

@@ -147,3 +147,20 @@ routes() { grep '^route:' "$MERGE_LOG" | cut -d: -f2- | tr ':' ' ' | paste -sd, 
   assert_failure
   assert_equal "$(routes)" "fetch 22,push 22,fetch 22"
 }
+
+@test "a pull request whose checked head is no longer on it is left to the run for its new head" {
+  for effect in merge linearise rebase; do
+    : >"$MERGE_LOG"
+    if [ "$effect" = merge ]; then
+      setup_fast_forward
+      HEAD_GONE=1 run_merge
+    else
+      THEN=$effect MERGE_METHOD= MERGE_TOKEN= SSH_KEY=key WHEN="label: automerge" HEAD_SHA=abc \
+        MERGE_COMMITS="$([ "$effect" = rebase ] || echo m1)" BASE_MOVED=1 HEAD_GONE=1 run_merge
+    fi
+    assert_success
+    assert_output --partial "#7's head moved on after it was checked"
+    run cat "$MERGE_LOG"
+    refute_output --partial "push "
+  done
+}

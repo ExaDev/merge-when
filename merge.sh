@@ -337,6 +337,14 @@ rerun_lost_runners() {
   return 0
 }
 
+# Succeeds when the fetch of pull request $number's head into $work brought $HEAD_SHA. It does not when the branch was rewritten after the conditions were checked, and then $work is removed and the pull request is left to the run for its new head.
+head_fetched() {
+  ! git -C "$work" cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null || return 0
+  summarise "#$number's head moved on after it was checked, so the run for its new head decides."
+  rm -rf "$work"
+  return 1
+}
+
 # Sets git_auth (leading options for git) and remote for the credential of a push: the fast-forward method's, or a linearised or rebased branch's.
 if [ "${MERGE_METHOD-}" = fast-forward ] || [ "$THEN" = linearise ] || [ "$THEN" = rebase ]; then
   if [ -n "${SSH_KEY-}" ]; then
@@ -407,6 +415,7 @@ for number in $pulls; do
     work=$(mktemp -d)
     git -C "$work" init -q
     git_remote fetch -q "$remote" "refs/pull/$number/head" "refs/heads/$base:refs/remotes/base"
+    head_fetched || continue
     if [ -z "$(git -C "$work" rev-list --merges "refs/remotes/base..$HEAD_SHA")" ]; then
       echo "#$number has no merge commits."
     else
@@ -436,6 +445,7 @@ for number in $pulls; do
     work=$(mktemp -d)
     git -C "$work" init -q
     git_remote fetch -q "$remote" "refs/pull/$number/head" "refs/heads/$base:refs/remotes/base"
+    head_fetched || continue
     # A branch that contains its base would come out of a rebase unchanged, whether or not the conditions include behind.
     if is_ancestor refs/remotes/base "$HEAD_SHA"; then
       echo "#$number isn't behind $base."
@@ -473,6 +483,7 @@ for number in $pulls; do
     work=$(mktemp -d)
     git -C "$work" init -q
     git_remote fetch -q "$remote" "refs/pull/$number/head" "refs/heads/$base:refs/remotes/base"
+    head_fetched || continue
     # The push puts the head's own commits on the base branch, merge commits included, so they are kept only when allow-merge-commits says they belong there (a subtree merge, say, whose merge commit is the content a rebase would lose).
     has_merge_commits=false
     if [ -n "$(git -C "$work" rev-list --merges "refs/remotes/base..$HEAD_SHA")" ]; then

@@ -14,7 +14,7 @@ setup() {
   export GH_TOKEN=read REPO=o/r HEAD_SHA=abc THEN=merge MERGE_METHOD=rebase MERGE_TOKEN=write
   export WHEN=$'label: automerge\ncheck: Required checks\nnot-draft\nthreads-resolved'
   unset SSH_KEY UPDATE_BEHIND MERGE_BEHIND ALLOW_MERGE_COMMITS RERUN_LOST_RUNNERS RUN_ID
-  unset BASE_MOVED HEAD_ON_BASE ANCESTRY_FAILS PUSH_ERROR PUSH_ERROR_TIMES FETCH_ERROR FETCH_ERROR_TIMES SSH_22_BLOCKED SSH_443_BLOCKED BASE_RACES MERGE_TREE_FAILS MERGE_COMMITS REBASE_FAILS MERGE_FAILS
+  unset BASE_MOVED HEAD_ON_BASE ANCESTRY_FAILS PUSH_ERROR PUSH_ERROR_TIMES FETCH_ERROR FETCH_ERROR_TIMES SSH_22_BLOCKED SSH_443_BLOCKED HEAD_GONE BASE_RACES MERGE_TREE_FAILS MERGE_COMMITS REBASE_FAILS MERGE_FAILS
   export GITHUB_STEP_SUMMARY="$BATS_TEST_TMPDIR/summary"
   : >"$GITHUB_STEP_SUMMARY"
 }
@@ -73,6 +73,7 @@ if [ -n "${GIT_SSH_COMMAND-}" ] && { [ "$1" = fetch ] || [ "$1" = push ]; }; the
   fi
 fi
 case "$1" in
+  cat-file) if [ -n "${HEAD_GONE-}" ]; then exit 1; fi ;;
   init | checkout) ;;
   fetch) injected fetch "${FETCH_ERROR-}" "${FETCH_ERROR_TIMES-}" ;;
   rev-list) if [ -n "${MERGE_COMMITS-}" ]; then echo "$MERGE_COMMITS"; fi ;;

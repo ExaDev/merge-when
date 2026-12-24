@@ -1,3 +1,9 @@
+## [1.6.4](https://github.com/ExaDev/merge-when/compare/v1.6.3...v1.6.4) (2026-12-24)
+
+### Bug Fixes
+
+- try a GitHub API read again when its connection fails ([e929cf3](https://github.com/ExaDev/merge-when/commit/e929cf3c9485c46242609a9edd55f33e2203d6f2))
+
 ## [1.6.3](https://github.com/ExaDev/merge-when/compare/v1.6.2...v1.6.3) (2026-12-23)
 
 ### Bug Fixes

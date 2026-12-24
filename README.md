@@ -168,6 +168,10 @@ jobs:
             behind
 ```
 
+## Lost connections
+
+A read of GitHub's API that never got an answer, or got a gateway error (502, 503 or 504), is tried again before the run fails, as is a fetch or push whose connection failed. A write through the API is never repeated, since one that lost its answer may have been applied.
+
 ## Re-running jobs lost to the runner
 
 A job on a self-hosted runner that restarts mid-job ends failed or cancelled, the aggregate check fails and nothing is merged until someone re-runs the failed jobs. With `rerun-lost-runners: <n>` (default `0`, which does nothing), a `workflow_run` that did not succeed has the check-run annotations of every job that did not succeed (anything but success, skipped, neutral or still running) read, and its failed jobs are re-run when every one of them carries a runner-loss annotation (its message starts `The self-hosted runner lost communication with the server`). A job that failed with a test or build error, or was cancelled by its own timeout (its message starts `The job has exceeded the maximum execution time`), is never re-run, and one such job stops the re-run of the others. The run's attempt number bounds it: a run past attempt `n` is left alone, so `n` re-runs at most. Any other event (a label added, say) names no run, so nothing is re-run and the pull request is merged on its conditions as usual. A job is classified by its annotation and never by its conclusion, except that a `timed_out` job without a runner-loss annotation counts as a timeout: a job lost to its runner can show as failed with its running step left without a conclusion, and one stopped by its timeout shows as cancelled. Each job is written to the step summary as re-run or left alone with the reason.

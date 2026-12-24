@@ -141,6 +141,32 @@ git_remote() {
   done
 }
 
+# How many times a read of GitHub's API is tried in all while its connection keeps failing, and the seconds waited before the second try, which each later wait grows by.
+API_ATTEMPTS=3
+API_RETRY_DELAY=5
+# What gh writes when the request never got an answer or a gateway answered for GitHub, as opposed to GitHub refusing it.
+api_transport_failure='TLS handshake timeout|i/o timeout|context deadline exceeded|Client.Timeout|connection (reset|refused)|unexpected EOF|": EOF|no such host|dial tcp|HTTP 50[234]'
+
+# Runs a gh command that only reads, printing what it wrote to stdout once it succeeds. A transport failure is tried again, up to API_ATTEMPTS times in all; a write never goes through here, because one that lost its answer may have been applied. Returns gh's status from the last try.
+gh_read() {
+  local attempt=1 code output errors
+  errors=$(mktemp)
+  while true; do
+    code=0
+    output=$(gh "$@" 2>"$errors") || code=$?
+    cat "$errors" >&2
+    if [ "$code" != 0 ] && [ "$attempt" -lt "$API_ATTEMPTS" ] && [[ "$(<"$errors")" =~ $api_transport_failure ]]; then
+      echo "gh $1 lost its connection on try $attempt of $API_ATTEMPTS; trying again." >&2
+      sleep "$((attempt * API_RETRY_DELAY))"
+      attempt=$((attempt + 1))
+      continue
+    fi
+    rm -f "$errors"
+    [ -z "$output" ] || printf '%s\n' "$output"
+    return "$code"
+  done
+}
+
 # How many merge commits are built and pushed for one pull request while its base keeps moving under the push, before it is left to update-behind.
 MERGE_ATTEMPTS=3
 # Who the commits this script makes are by: a rebased or merged branch, or a merge commit on the base.
@@ -164,7 +190,7 @@ holds() {
       ;;
     "check: "*)
       local passed
-      passed=$(gh api "repos/$REPO/commits/$HEAD_SHA/check-runs" -f check_name="$value" --method GET \
+      passed=$(gh_read api "repos/$REPO/commits/$HEAD_SHA/check-runs" -f check_name="$value" --method GET \
         --jq '[.check_runs[] | select(.conclusion == "success")] | length')
       [ "$passed" != 0 ] || { reason="\"$value\" hasn't passed on $HEAD_SHA yet"; return 1; }
       ;;
@@ -172,7 +198,7 @@ holds() {
       # More than 100 threads cannot all be seen, so that counts as unresolved rather than risk merging past one.
       local unresolved
       # shellcheck disable=SC2016 # $owner, $name and $number are GraphQL variables, not shell ones.
-      unresolved=$(gh api graphql -F owner="$owner" -F name="$name" -F number="$number" -f query='
+      unresolved=$(gh_read api graphql -F owner="$owner" -F name="$name" -F number="$number" -f query='
         query($owner: String!, $name: String!, $number: Int!) {
           repository(owner: $owner, name: $name) {
             pullRequest(number: $number) {
@@ -202,7 +228,7 @@ holds() {
     behind)
       local behind_by base_ref
       base_ref=$(jq -r '.baseRefName' <<<"$pr")
-      behind_by=$(gh api "repos/$REPO/compare/$base_ref...$HEAD_SHA" --jq '.behind_by')
+      behind_by=$(gh_read api "repos/$REPO/compare/$base_ref...$HEAD_SHA" --jq '.behind_by')
       [ "$behind_by" != 0 ] || { reason="isn't behind $base_ref"; return 1; }
       ;;
     # when-core rejects an unknown condition before this script runs; one reaching here must still never hold vacuously.
@@ -281,7 +307,7 @@ summarise() {
 # Re-runs the failed jobs of run $RUN_ID when the run did not succeed, its attempt number is within the limit, and every job that did not succeed was lost to the runner. Sets run_succeeded, since the caller must not test the function's status in a condition, where errexit would be off for everything it runs.
 rerun_lost_runners() {
   local run conclusion attempt jobs
-  run=$(gh api "repos/$REPO/actions/runs/$RUN_ID")
+  run=$(gh_read api "repos/$REPO/actions/runs/$RUN_ID")
   conclusion=$(jq -r '.conclusion' <<<"$run")
   run_succeeded=false
   if [ "$conclusion" = success ]; then
@@ -293,7 +319,7 @@ rerun_lost_runners() {
     summarise "Run $RUN_ID is $conclusion, and its attempt $attempt is past the limit of $RERUN_LOST_RUNNERS."
     return 0
   fi
-  jobs=$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$attempt/jobs?per_page=100" --paginate --slurp |
+  jobs=$(gh_read api "repos/$REPO/actions/runs/$RUN_ID/attempts/$attempt/jobs?per_page=100" --paginate --slurp |
     jq -c '[.[].jobs[] | select(.conclusion != null and (.conclusion | IN("success", "skipped", "neutral") | not)) | {id, name, conclusion}]')
   if [ "$(jq length <<<"$jobs")" = 0 ]; then
     summarise "Run $RUN_ID is $conclusion with no failed job, so there is nothing to re-run."
@@ -302,7 +328,7 @@ rerun_lost_runners() {
   local all_lost=true job_id job_name job_conclusion messages
   local -a lost=() lines=()
   while IFS=$'\t' read -r job_id job_name job_conclusion; do
-    messages=$(gh api "repos/$REPO/check-runs/$job_id/annotations")
+    messages=$(gh_read api "repos/$REPO/check-runs/$job_id/annotations")
     # A runner lost mid-job can be reported under any conclusion, so the annotation decides; a job that timed out with no runner-loss annotation is a timeout whether or not GitHub wrote one.
     if jq -e 'any(.[]; .message | test("^The self-hosted runner lost communication with the server"))' <<<"$messages" >/dev/null; then
       lines+=("- $job_name")
@@ -372,13 +398,13 @@ fi
 
 # A push to the base branch moves every open pull request's base but changes no pull request's head, so rebase looks at all of them rather than at those with the triggering commit at their head.
 if [ "$THEN" = rebase ]; then
-  pulls=$(gh api "repos/$REPO/pulls" --paginate --jq '.[].number')
+  pulls=$(gh_read api "repos/$REPO/pulls" --paginate --jq '.[].number')
   if [ -z "$pulls" ]; then
     echo "No open pull request."
     exit 0
   fi
 else
-  pulls=$(gh api "repos/$REPO/commits/$HEAD_SHA/pulls" --jq '.[] | select(.state == "open") | .number')
+  pulls=$(gh_read api "repos/$REPO/commits/$HEAD_SHA/pulls" --jq '.[] | select(.state == "open") | .number')
   if [ -z "$pulls" ]; then
     echo "No open pull request has $HEAD_SHA at its head."
     exit 0
@@ -386,7 +412,7 @@ else
 fi
 
 for number in $pulls; do
-  pr=$(gh pr view "$number" --repo "$REPO" --json headRefOid,headRefName,isCrossRepository,isDraft,labels,baseRefName,author,latestReviews)
+  pr=$(gh_read pr view "$number" --repo "$REPO" --json headRefOid,headRefName,isCrossRepository,isDraft,labels,baseRefName,author,latestReviews)
   if [ "$THEN" = rebase ]; then
     # The conditions and the lease below are about the head the pull request has now.
     HEAD_SHA=$(jq -r '.headRefOid' <<<"$pr")

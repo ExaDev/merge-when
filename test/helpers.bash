@@ -15,6 +15,7 @@ setup() {
   export WHEN=$'label: automerge\ncheck: Required checks\nnot-draft\nthreads-resolved'
   unset SSH_KEY UPDATE_BEHIND MERGE_BEHIND ALLOW_MERGE_COMMITS RERUN_LOST_RUNNERS RUN_ID
   unset BASE_MOVED HEAD_ON_BASE ANCESTRY_FAILS PUSH_ERROR PUSH_ERROR_TIMES FETCH_ERROR FETCH_ERROR_TIMES SSH_22_BLOCKED SSH_443_BLOCKED HEAD_GONE BASE_RACES MERGE_TREE_FAILS MERGE_COMMITS REBASE_FAILS MERGE_FAILS
+  unset API_ERROR API_ERROR_TIMES
   export GITHUB_STEP_SUMMARY="$BATS_TEST_TMPDIR/summary"
   : >"$GITHUB_STEP_SUMMARY"
 }
@@ -22,6 +23,14 @@ setup() {
 install_stubs() {
   cat >"$STUB_DIR/gh" <<'STUB'
 #!/usr/bin/env bash
+# API_ERROR fails every read with that stderr, every time or only the first API_ERROR_TIMES times.
+if [ -n "${API_ERROR-}" ] && { [ "$1" = api ] || [ "$1 $2" = "pr view" ]; }; then
+  echo read >>"$BATS_TEST_TMPDIR/reads"
+  if [ -z "${API_ERROR_TIMES-}" ] || [ "$(grep -c . "$BATS_TEST_TMPDIR/reads")" -le "$API_ERROR_TIMES" ]; then
+    echo "$API_ERROR" >&2
+    exit 1
+  fi
+fi
 case "$1 $2" in
   "api repos/"*"/actions/runs/"*"/rerun-failed-jobs") echo "rerun $2" >>"$MERGE_LOG" ;;
   "api repos/"*"/actions/runs/"*"/attempts/"*"/jobs"*) printf '[{"jobs":%s}]\n' "${RUN_JOBS-[]}" ;;

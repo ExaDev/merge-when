@@ -28,6 +28,13 @@ inputs:
   merge-behind:
     description: For fast-forward, merge a pull request that is behind its base by pushing a merge commit of its checked head onto the base branch, instead of leaving it or updating it. Its checks are not run again, so the base branch's own checks are what test the combined tree. One that doesn't merge cleanly, or whose base keeps moving under the push, is left to update-behind.
     default: "false"
+  release-files:
+    description: For fast-forward, the path in this repository of a file that lists the files a release commit may change, one per line (CHANGELOG.md is always allowed). Set, a pull request whose checks passed and which is behind its base only by release commits is rebased onto the base and merged without its checks running again. Every gained commit has to change listed files only, be by release-authors and be pushed by release-pusher; on any doubt the pull request is treated as merge-behind and update-behind say. Needs release-authors, and contents write for the job's GITHUB_TOKEN. The default, empty, never does this.
+  release-authors:
+    description: With release-files, the email addresses release commits are made with, separated by commas. Both the author and the committer of a release commit have to be among them.
+  release-pusher:
+    description: With release-files, the login GitHub's activity log gives for the push of a release commit. The default is that of a push made with GITHUB_TOKEN; a push made with a deploy key is logged as the user who added the key.
+    default: github-actions[bot]
   allow-merge-commits:
     description: For fast-forward, merge a pull request that holds merge commits, which puts them on the base branch, instead of refusing it. With update-behind, such a pull request is brought up to date by merging the base into it, since a rebase would drop its merge commits. Leave it off for a repository whose base branch must stay linear.
     default: "false"
@@ -83,6 +90,10 @@ runs:
         MERGE_METHOD: ${{ inputs.merge-method }}
         UPDATE_BEHIND: ${{ inputs.update-behind }}
         MERGE_BEHIND: ${{ inputs.merge-behind }}
+        RELEASE_FILES: ${{ inputs.release-files }}
+        RELEASE_AUTHORS: ${{ inputs.release-authors }}
+        RELEASE_PUSHER: ${{ inputs.release-pusher }}
+        BRANCH_TOKEN: ${{ github.token }}
         ALLOW_MERGE_COMMITS: ${{ inputs.allow-merge-commits }}
         RERUN_LOST_RUNNERS: ${{ inputs.rerun-lost-runners }}
         RUN_ID: ${{ github.event.workflow_run.id }}

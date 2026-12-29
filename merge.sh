@@ -24,6 +24,10 @@
 #   RERUN_LOST_RUNNERS  for merge: how many times a workflow run may be re-run because a runner was lost (0 or unset: never). A run that did not succeed has its failed and cancelled jobs' annotations read, and its failed jobs are re-run only when every one of them was lost to the runner; the pull requests are then left for the re-run's own completion to merge
 #   RUN_ID        the workflow run whose jobs are read, from the workflow_run event. Empty on any other event (a label added, say), where RERUN_LOST_RUNNERS has no run to act on and the merge goes on as without it. The token that reads pull requests (GH_TOKEN) needs actions: write to re-run a run
 #   MERGE_BEHIND  true to merge a fast-forward pull request that is behind its base by pushing a merge commit of its head onto the base branch (base first parent, head second), instead of leaving it or updating it; one that doesn't merge cleanly, or whose base keeps moving under the push, is left to UPDATE_BEHIND. The pull request's own checks are not run on the combined tree, so the base branch's checks are what test it
+#   RELEASE_FILES path, in the repository, of a file that lists the files a release commit may change, one path per line (blank lines and lines starting with # are skipped); CHANGELOG.md is always one of them. Set, it lets a fast-forward pull request that is behind its base only by release commits be rebased onto the base and merged without its checks running again; empty (the default) never does. See merge_over_releases
+#   RELEASE_AUTHORS  with RELEASE_FILES: the email addresses release commits are made with, separated by commas. A commit is one of them only when its author and its committer both are
+#   RELEASE_PUSHER   with RELEASE_FILES: the login GitHub records as having pushed the release commits
+#   BRANCH_TOKEN     with RELEASE_FILES: the job's GITHUB_TOKEN with contents: write, which moves the pull request's branch to the rebased commits without starting a CI run on them
 #   ALLOW_MERGE_COMMITS true to fast-forward a pull request that holds merge commits, which puts them on the base branch, instead of refusing it; only for merge-method fast-forward
 set -euo pipefail
 
@@ -56,6 +60,7 @@ case "$THEN" in
         [ -z "${SSH_KEY-}" ] || fail "ssh-key is only used by merge-method fast-forward."
         [ "${ALLOW_MERGE_COMMITS-false}" = false ] || fail "allow-merge-commits is only used by merge-method fast-forward."
         [ "${MERGE_BEHIND-false}" = false ] || fail "merge-behind is only used by merge-method fast-forward."
+        [ -z "${RELEASE_FILES-}" ] || fail "release-files is only used by merge-method fast-forward."
         ;;
       fast-forward)
         { [ -z "${MERGE_TOKEN-}" ] || [ -z "${SSH_KEY-}" ]; } || fail "Give fast-forward one credential, a token or an ssh-key, not both."
@@ -74,6 +79,7 @@ case "$THEN" in
     [ "${UPDATE_BEHIND-false}" = false ] || fail "update-behind is only used by then: merge with merge-method fast-forward."
     [ "${ALLOW_MERGE_COMMITS-false}" = false ] || fail "allow-merge-commits is only used by then: merge with merge-method fast-forward."
     [ "${MERGE_BEHIND-false}" = false ] || fail "merge-behind is only used by then: merge with merge-method fast-forward."
+    [ -z "${RELEASE_FILES-}" ] || fail "release-files is only used by then: merge with merge-method fast-forward."
     # GitHub starts no workflow from an event caused by GITHUB_TOKEN, so marking a pull request ready with it would never trigger the ready_for_review runs that act on it next.
     [ -n "${MERGE_TOKEN-}" ] || fail "then: ready needs merge-token or app-id, so the ready_for_review event starts workflows, which GITHUB_TOKEN can't."
     ;;
@@ -82,6 +88,7 @@ case "$THEN" in
     [ "${UPDATE_BEHIND-false}" = false ] || fail "update-behind is only used by then: merge with merge-method fast-forward."
     [ "${ALLOW_MERGE_COMMITS-false}" = false ] || fail "allow-merge-commits is only used by then: merge with merge-method fast-forward."
     [ "${MERGE_BEHIND-false}" = false ] || fail "merge-behind is only used by then: merge with merge-method fast-forward."
+    [ -z "${RELEASE_FILES-}" ] || fail "release-files is only used by then: merge with merge-method fast-forward."
     { [ -z "${MERGE_TOKEN-}" ] || [ -z "${SSH_KEY-}" ]; } || fail "Give then: linearise one credential, a token or an ssh-key, not both."
     # GitHub starts no workflow from a push made with GITHUB_TOKEN, so the rewritten branch would never get the CI run that decides whether it merges.
     { [ -n "${MERGE_TOKEN-}" ] || [ -n "${SSH_KEY-}" ]; } || fail "then: linearise needs merge-token, app-id or ssh-key, so the push starts CI, which GITHUB_TOKEN can't."
@@ -91,12 +98,21 @@ case "$THEN" in
     [ "${UPDATE_BEHIND-false}" = false ] || fail "update-behind is only used by then: merge with merge-method fast-forward."
     [ "${ALLOW_MERGE_COMMITS-false}" = false ] || fail "allow-merge-commits is only used by then: merge with merge-method fast-forward."
     [ "${MERGE_BEHIND-false}" = false ] || fail "merge-behind is only used by then: merge with merge-method fast-forward."
+    [ -z "${RELEASE_FILES-}" ] || fail "release-files is only used by then: merge with merge-method fast-forward."
     { [ -z "${MERGE_TOKEN-}" ] || [ -z "${SSH_KEY-}" ]; } || fail "Give then: rebase one credential, a token or an ssh-key, not both."
     # GitHub starts no workflow from a push made with GITHUB_TOKEN, so the rebased branch would never get the CI run that decides whether it merges.
     { [ -n "${MERGE_TOKEN-}" ] || [ -n "${SSH_KEY-}" ]; } || fail "then: rebase needs merge-token, app-id or ssh-key, so the push starts CI, which GITHUB_TOKEN can't."
     ;;
   *) fail "then must be merge, ready, linearise or rebase, not \"$THEN\"." ;;
 esac
+
+if [ -n "${RELEASE_FILES-}" ]; then
+  [ -n "${RELEASE_AUTHORS-}" ] || fail "release-files needs release-authors, the email addresses release commits are made with."
+  [ -n "${RELEASE_PUSHER-}" ] || fail "release-files needs release-pusher, the login that pushes release commits."
+  [ -n "${BRANCH_TOKEN-}" ] || fail "release-files needs the job's GITHUB_TOKEN."
+elif [ -n "${RELEASE_AUTHORS-}" ]; then
+  fail "release-authors is only used with release-files."
+fi
 
 case "${RERUN_LOST_RUNNERS:-0}" in
   0) ;;
@@ -167,7 +183,7 @@ gh_read() {
   done
 }
 
-# How many merge commits are built and pushed for one pull request while its base keeps moving under the push, before it is left to update-behind.
+# How many times one pull request that is behind is merged (with a merge commit, or rebased over release commits) while its base keeps moving under the push, before it is left to update-behind.
 MERGE_ATTEMPTS=3
 # Who the commits this script makes are by: a rebased or merged branch, or a merge commit on the base.
 identity=(-c user.name=github-actions[bot] -c user.email=github-actions[bot]@users.noreply.github.com)
@@ -271,6 +287,179 @@ merge_into_base() {
   done
 }
 
+# Prints $1 without the white space at either end.
+trim() {
+  local text="${1#"${1%%[![:space:]]*}"}"
+  printf '%s\n' "${text%"${text##*[![:space:]]}"}"
+}
+
+# Prints how the tree of commit $2 differs from that of commit $1 in $work: one line per path, with the modes, blobs and status, and a rename shown as a deletion and an addition.
+tree_changes() {
+  git -C "$work" -c core.quotePath=false diff-tree -r --no-renames --raw --no-abbrev "$1^{tree}" "$2^{tree}"
+}
+
+# Decides whether everything refs/remotes/base, as fetched into $work, has gained over $HEAD_SHA is release commits, and sets release_refusal to the reason when it is not, or to nothing when it is. Each gained commit is judged by itself, so a change that a later one reverts still counts. A release commit has one parent, changes existing files only (no addition, deletion, or change of mode), all of them listed in $RELEASE_FILES or CHANGELOG.md, has an author and a committer in $RELEASE_AUTHORS, and was the last commit of a push by $RELEASE_PUSHER. The names in a commit are whatever its maker wrote, so the push GitHub recorded is what shows that the release automation made it. The list is read from where the pull request left the base, a commit its own changes cannot reach. Sets the variable instead of returning a status, since the caller must not test the function in a condition, where errexit would be off for everything it runs.
+judge_gained_commits() {
+  local fork_point list line gained activity commit parents role email changes meta path old_mode new_mode
+  local -a allowed=(CHANGELOG.md)
+  release_refusal=""
+  fork_point=$(git -C "$work" merge-base refs/remotes/base "$HEAD_SHA")
+  if ! list=$(git -C "$work" cat-file blob "$fork_point:$RELEASE_FILES"); then
+    release_refusal="$base has no $RELEASE_FILES where the pull request left it"
+    return 0
+  fi
+  while IFS= read -r line; do
+    line=$(trim "$line")
+    case "$line" in
+      "" | "#"*) ;;
+      *) allowed+=("$line") ;;
+    esac
+  done <<<"$list"
+  if [ "${#allowed[@]}" = 1 ]; then
+    release_refusal="$RELEASE_FILES lists no file"
+    return 0
+  fi
+  # A pull request that changes the list may add a file holding a copy of the version, which the releases it missed did not rewrite.
+  changes=$(tree_changes "$fork_point" "$HEAD_SHA")
+  while IFS=$'\t' read -r meta path; do
+    if [ "$path" = "$RELEASE_FILES" ]; then
+      release_refusal="the pull request changes $RELEASE_FILES"
+      return 0
+    fi
+  done <<<"$changes"
+  gained=$(git -C "$work" rev-list --parents "$HEAD_SHA..refs/remotes/base")
+  activity=$(gh_read api "repos/$REPO/activity?ref=refs/heads/$base&activity_type=push&per_page=100")
+  while read -r commit parents; do
+    case "$parents" in
+      "" | *" "*)
+        release_refusal="$commit does not have exactly one parent"
+        return 0
+        ;;
+    esac
+    for role in ae ce; do
+      email=$(git -C "$work" log -1 --no-show-signature --format="%$role" "$commit")
+      if ! contains "$email" "${release_authors[@]}"; then
+        release_refusal="$commit is by <$email>, which is not in release-authors"
+        return 0
+      fi
+    done
+    changes=$(tree_changes "$parents" "$commit")
+    if [ -z "$changes" ]; then
+      release_refusal="$commit changes no file"
+      return 0
+    fi
+    while IFS=$'\t' read -r meta path; do
+      read -r old_mode new_mode _ <<<"${meta#:}"
+      if ! contains "$path" "${allowed[@]}"; then
+        release_refusal="$commit changes $path, which $RELEASE_FILES does not list"
+        return 0
+      fi
+      # An absent side of an added or deleted file has mode 000000.
+      if [ "$old_mode" != "$new_mode" ]; then
+        release_refusal="$commit does more to $path than edit it"
+        return 0
+      fi
+    done <<<"$changes"
+    if ! jq -e --arg after "$commit" --arg pusher "$RELEASE_PUSHER" \
+      'any(.[]; .after == $after and .activity_type == "push" and .actor.login == $pusher)' <<<"$activity" >/dev/null; then
+      release_refusal="GitHub has no record of $RELEASE_PUSHER pushing $commit"
+      return 0
+    fi
+  done <<<"$gained"
+}
+
+# Succeeds when $1 is one of the other arguments.
+contains() {
+  local wanted="$1" item
+  shift
+  for item in "$@"; do
+    [ "$item" != "$wanted" ] || return 0
+  done
+  return 1
+}
+
+# Moves the pull request's branch $head_ref from commit $1 to commit $2 with the job's GITHUB_TOKEN, whose push starts no workflow that takes a runner. Returns git's status.
+move_branch() {
+  # git_remote and switch_ssh_port see these in place of the merge credential's.
+  local ssh_command="" git_auth
+  git_auth=(-c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$BRANCH_TOKEN" | base64 | tr -d '\n')")
+  git_remote push -q "https://github.com/$REPO.git" "$2:refs/heads/$head_ref" "--force-with-lease=refs/heads/$head_ref:$1"
+}
+
+# Puts the pull request's branch back to $HEAD_SHA, whose checks passed, when it is at the rebased commit $1. Sets release_result to moved when the branch is at neither, because someone has pushed to it since.
+restore_branch() {
+  local at
+  git_remote fetch -q "$remote" "+refs/heads/$head_ref:refs/remotes/head"
+  at=$(git -C "$work" rev-parse refs/remotes/head)
+  if [ "$at" = "$1" ]; then
+    move_branch "$1" "$HEAD_SHA" || fail "#$number's branch is at $1, whose checks have not run, and could not be put back to $HEAD_SHA; git's error is above."
+  elif [ "$at" != "$HEAD_SHA" ]; then
+    release_result=moved
+  fi
+}
+
+# Rebases pull request $number, which is behind its base $base, onto the base and pushes the result to it, when all the base has gained is release commits (judge_gained_commits) and the rebased tree differs from the tested one by exactly what they changed. The base stays linear, and what lands is the tested tree with the releases' own edits.
+#
+# GitHub records a pull request as merged when its head reaches the base, so its branch is moved to the rebased commits first and the base after. The push to the base is not forced, so it fails when the base has moved since it was judged; the branch is then put back, and the new base is judged from the start, up to MERGE_ATTEMPTS times in all.
+#
+# Sets release_result to merged, landed (the head reached the base some other way), moved (someone pushed to the branch meanwhile) or refused, with the reason in release_refusal and the branch at $HEAD_SHA. It sets a variable for the reason given at judge_gained_commits.
+merge_over_releases() {
+  local attempt=1 parent rebased fork_point gained_changes code
+  release_result=refused
+  while true; do
+    if [ "$(jq -r '.isCrossRepository' <<<"$pr")" = true ]; then
+      release_refusal="it comes from a fork, whose branch can't be moved"
+      return 0
+    fi
+    if [ "$has_merge_commits" = true ]; then
+      release_refusal="it has merge commits, which a rebase would drop"
+      return 0
+    fi
+    judge_gained_commits
+    [ -z "$release_refusal" ] || return 0
+    parent=$(git -C "$work" rev-parse refs/remotes/base)
+    git -C "$work" checkout -q --detach "$HEAD_SHA"
+    if ! git -C "$work" "${identity[@]}" rebase -q refs/remotes/base; then
+      git -C "$work" rebase --abort
+      release_refusal="it doesn't rebase cleanly"
+      return 0
+    fi
+    rebased=$(git -C "$work" rev-parse HEAD)
+    fork_point=$(git -C "$work" merge-base "$parent" "$HEAD_SHA")
+    # A file that both the pull request and a release changed merges into content that neither the checks nor the release has seen, even when it merges cleanly.
+    gained_changes=$(tree_changes "$fork_point" "$parent")
+    if [ "$(tree_changes "$HEAD_SHA" "$rebased")" != "$gained_changes" ]; then
+      release_refusal="it changes a file that the releases changed too"
+      return 0
+    fi
+    if ! move_branch "$HEAD_SHA" "$rebased"; then
+      release_refusal="GITHUB_TOKEN could not move its branch, which takes contents: write and a pull request that changes no workflow file"
+      restore_branch "$rebased"
+      return 0
+    fi
+    code=0
+    git_remote push -q "$remote" "$rebased:refs/heads/$base" || code=$?
+    if [ "$code" = 0 ]; then
+      release_result=merged
+      return 0
+    fi
+    git_remote fetch -q "$remote" "+refs/heads/$base:refs/remotes/base"
+    if is_ancestor "$rebased" refs/remotes/base; then
+      release_result=landed
+      return 0
+    fi
+    restore_branch "$rebased"
+    [ "$release_result" != moved ] || return 0
+    [ "$(git -C "$work" rev-parse refs/remotes/base)" != "$parent" ] || fail "#$number could not be pushed to $base, which has not moved; git's error is above."
+    if [ "$attempt" -ge "$MERGE_ATTEMPTS" ]; then
+      release_refusal="$base kept moving"
+      return 0
+    fi
+    echo "$base moved while #$number was being merged over its release commits; judging it again."
+    attempt=$((attempt + 1))
+  done
+}
+
 # Brings pull request $number, which is behind its base $base, up to date when UPDATE_BEHIND is true and it isn't from a fork, by pushing to its branch in $work: a rebase, or a merge of the base when it holds merge commits ($has_merge_commits). Otherwise says why it was left.
 update_behind() {
   if [ "${UPDATE_BEHIND-}" != true ]; then
@@ -370,6 +559,16 @@ head_fetched() {
   rm -rf "$work"
   return 1
 }
+
+# The addresses in $RELEASE_AUTHORS.
+release_authors=()
+if [ -n "${RELEASE_FILES-}" ]; then
+  while IFS= read -r line; do
+    line=$(trim "$line")
+    [ -z "$line" ] || release_authors+=("$line")
+  done <<<"$(tr ',' '\n' <<<"$RELEASE_AUTHORS")"
+  [ "${#release_authors[@]}" != 0 ] || fail "release-authors names no address."
+fi
 
 # Sets git_auth (leading options for git) and remote for the credential of a push: the fast-forward method's, or a linearised or rebased branch's.
 if [ "${MERGE_METHOD-}" = fast-forward ] || [ "$THEN" = linearise ] || [ "$THEN" = rebase ]; then
@@ -523,10 +722,24 @@ for number in $pulls; do
     if ! git_remote push -q "$remote" "${HEAD_SHA}:refs/heads/$base"; then
       # A push fails for many reasons, so only the base as it is after the failure says whether this pull request is behind it.
       git_remote fetch -q "$remote" "+refs/heads/$base:refs/remotes/base"
+      release_result=refused
       if is_ancestor "$HEAD_SHA" refs/remotes/base; then
         echo "#$number's head is already on $base."
+        rm -rf "$work"
+        continue
       elif is_ancestor refs/remotes/base "$HEAD_SHA"; then
         fail "#$number could not be pushed to $base, and it isn't behind $base; git's error is above."
+      elif [ -n "${RELEASE_FILES-}" ]; then
+        merge_over_releases
+        case "$release_result" in
+          merged) summarise "Merged #$number into $base over release commits only, so its checks were not run again." ;;
+          landed) echo "#$number's rebased head is already on $base." ;;
+          moved) summarise "#$number's head moved on after it was checked, so the run for its new head decides." ;;
+          refused) summarise "#$number was not merged over release commits: $release_refusal." ;;
+        esac
+      fi
+      if [ "$release_result" != refused ]; then
+        :
       elif [ "${MERGE_BEHIND-}" = true ]; then
         merge_into_base
         case "$merge_result" in

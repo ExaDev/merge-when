@@ -1,3 +1,9 @@
+## [1.7.0](https://github.com/ExaDev/merge-when/compare/v1.6.4...v1.7.0) (2026-12-29)
+
+### Features
+
+- merge over release commits without running the checks again ([80a7de3](https://github.com/ExaDev/merge-when/commit/80a7de33a383b058bafdc3dce4bf358b6cf43d28))
+
 ## [1.6.4](https://github.com/ExaDev/merge-when/compare/v1.6.3...v1.6.4) (2026-12-24)
 
 ### Bug Fixes

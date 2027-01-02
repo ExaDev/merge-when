@@ -109,6 +109,8 @@ export const required = {
 export interface Sample {
   /** Each changed file, before and after. */
   readonly files: Readonly<Record<string, readonly [string, string]>>;
+  /** Files the pull request leaves alone. Any other one is missing. */
+  readonly others?: Readonly<Record<string, string>>;
   readonly message: string;
   /** Registry pages by address. A missing one answers 404, and `down` does not answer. */
   readonly registry?: Readonly<Record<string, unknown>>;
@@ -201,10 +203,12 @@ export async function run(
     }
     const [path = "", query = ""] = url.slice(repo.length).split("?");
     if (path.startsWith(contents)) {
-      const sides =
-        sample.files[decodeURIComponent(path.slice(contents.length))];
+      const name = decodeURIComponent(path.slice(contents.length));
+      const text =
+        sample.files[name]?.[query === "ref=base" ? 0 : 1] ??
+        sample.others?.[name];
       return Promise.resolve(
-        answer(ok, sides?.[query === "ref=base" ? 0 : 1] ?? ""),
+        text === undefined ? answer(notFound, "") : answer(ok, text),
       );
     }
     if (path.endsWith("/check-runs") && lookedUp && sample.laterChecks) {

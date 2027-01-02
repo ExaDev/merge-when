@@ -58,6 +58,7 @@ const fullTime = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|\+00:00)$/;
 /** crates.io refuses requests that do not say what sends them. */
 const userAgent = "merge-when (https://github.com/ExaDev/merge-when)";
 
+const notFound = 404;
 /** GitHub's answer to merging a pull request that is not mergeable. */
 const notMergeable = 405;
 /** GitHub's answer to merging at a commit that is no longer the head. */
@@ -67,6 +68,11 @@ const mergeRefusals: ReadonlySet<number> = new Set([notMergeable, headMoved]);
 /** Thrown when a pull request has to wait for something that time or CI settles. */
 class NotYetError extends Error {
   override readonly name = "NotYetError";
+}
+
+/** Thrown when an address has nothing behind it. */
+class MissingError extends Error {
+  override readonly name = "MissingError";
 }
 
 function at(value: unknown, ...path: readonly string[]): unknown {
@@ -111,7 +117,10 @@ async function request(
     throw new NotYetError("GitHub would not merge it, for a conflict say");
   }
   if (!response.ok) {
-    throw new Error(`${url} answered ${String(response.status)}`);
+    const answer = `${url} answered ${String(response.status)}`;
+    throw response.status === notFound
+      ? new MissingError(answer)
+      : new Error(answer);
   }
   return response.text();
 }
@@ -314,6 +323,40 @@ async function compare(
   return { messages, files };
 }
 
+/** Matches a setting of Cargo's configuration that can make it install something else than crates.io's release. */
+const cargoRedirect =
+  /^\s*\[?\s*["']?(?:source|patch|paths|registry|include)\b/m;
+
+/** Refuses a Cargo lockfile whose repository tells Cargo to install from somewhere else. The lockfile itself goes on naming crates.io then. */
+async function cargoSourcesKept(
+  options: SweepOptions,
+  files: readonly ChangedFile[],
+  commit: string,
+): Promise<void> {
+  const folders = new Set<string>();
+  for (const { path } of files) {
+    if (path !== "Cargo.lock" && !path.endsWith("/Cargo.lock")) continue;
+    // Cargo reads the configuration of every folder above the one it runs in.
+    const parents = path.split("/").slice(0, -1);
+    for (let depth = 0; depth <= parents.length; depth += 1) {
+      folders.add([...parents.slice(0, depth), ".cargo"].join("/"));
+    }
+  }
+  for (const folder of folders) {
+    for (const name of [`${folder}/config.toml`, `${folder}/config`]) {
+      try {
+        if (cargoRedirect.test(await fileAt(options, name, commit))) {
+          throw new UnjudgeableError(
+            `${name} changes where Cargo installs from`,
+          );
+        }
+      } catch (error) {
+        if (!(error instanceof MissingError)) throw error;
+      }
+    }
+  }
+}
+
 /** Refuses a pull request that brings in a version younger than the minimum age, however it comes in. */
 async function oldEnough(
   options: SweepOptions,
@@ -367,6 +410,7 @@ async function judgeAndMerge(
   if (major !== undefined) {
     throw new UnjudgeableError(`${major} moves to another major version`);
   }
+  await cargoSourcesKept(options, files, head);
   await oldEnough(options, versions);
   const summary = `${String(versions.length)} versions, all at least ${String(options.minimumAgeDays)} days old`;
   if (options.dryRun) return `dry run, not merged: ${summary}`;

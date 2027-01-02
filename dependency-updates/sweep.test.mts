@@ -565,6 +565,23 @@ await test("dates the packages of a Cargo lockfile", async () => {
     message: message(["rustix", "1.1.7", "patch"]),
   } satisfies Sample;
   await expectMerged({ ...update, registry: crate(old) });
+  const config = (text: string): Sample => ({
+    ...update,
+    registry: crate(old),
+    others: { ".cargo/config.toml": text },
+  });
+  await expectMerged(config("[build]\njobs = 2\n"));
+  for (const redirect of [
+    '[source.crates-io]\nreplace-with = "vendored"\n',
+    'source.crates-io.replace-with = "vendored"\n',
+    '[patch.crates-io]\nrustix = { path = "../rustix" }\n',
+  ]) {
+    await expectHeld(
+      config(redirect),
+      "person",
+      /\.cargo\/config\.toml changes where Cargo installs from/,
+    );
+  }
   await expectHeld(
     { ...update, registry: crate(fourteenHoursAgo) },
     "waiting",

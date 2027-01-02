@@ -1,14 +1,11 @@
-/** The package registries whose lockfiles this action can read. */
-export type Ecosystem = "npm" | "cargo";
-
-/** One exact package version, as a lockfile names it. */
-export interface PackageVersion {
-  readonly ecosystem: Ecosystem;
-  readonly name: string;
-  readonly version: string;
-  /** The checksum the lockfile holds for the package file, in the form the registry gives it, or undefined for a version that only a commit message names. */
-  readonly checksum: string | undefined;
-}
+import {
+  exactVersion,
+  type Lockfile,
+  lockfileReaders,
+  type PackageVersion,
+  UnjudgeableError,
+  unquote,
+} from "./lockfiles.mts";
 
 /** A changed file of a pull request, before and after. */
 export interface ChangedFile {
@@ -19,199 +16,20 @@ export interface ChangedFile {
 
 /** What a pull request does to the repository's dependencies. */
 export interface Changes {
-  /** Every version the lockfiles did not hold before with the same checksum, and every version Dependabot says it updated to. */
+  /** Every version that is new to a lockfile or newly used at some place in it, and every version Dependabot says it updated to. */
   readonly versions: readonly PackageVersion[];
   /** The first dependency that moves to another major version, or undefined when none does. */
   readonly major: string | undefined;
 }
 
-/** Thrown when a pull request holds something this action cannot judge, so that a person has to look. */
-export class UnjudgeableError extends Error {
-  override readonly name = "UnjudgeableError";
-}
-
-const exactVersion = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/;
-
-/** Whether a value is an object with string keys, rather than an array or a primitive. */
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function unquote(text: string): string {
-  return text.replace(/^(['"])(.*)\1$/, "$2");
-}
-
-function majorOf(version: string): string {
-  return version.slice(0, version.indexOf("."));
-}
-
-/** The packages a lockfile holds, and the text of everything in it that comes from somewhere other than a registry. */
-interface Lockfile {
-  readonly packages: readonly PackageVersion[];
-  /** Compared as it stands: a change here is never a version update. */
-  readonly local: readonly string[];
-}
-
-function exactPackage(item: PackageVersion, path: string): PackageVersion {
-  if (item.name === "" || !exactVersion.test(item.version)) {
-    throw new UnjudgeableError(
-      `${path} takes ${item.name} from ${item.version}, which has no publication date`,
-    );
-  }
-  return item;
-}
-
-/**
- * Reads the lines pnpm itself writes, and refuses any other form of the same YAML rather than skipping it. Every document of the file is read, because pnpm writes one for its own version beside the project's.
- */
-function readPnpm(text: string, path: string): Lockfile {
-  const packages: PackageVersion[] = [];
-  const local: string[] = [];
-  let section = "";
-  let pending: string | undefined;
-  for (const line of text.split("\n")) {
-    const heading = /^([A-Za-z]+):(.*)$/.exec(line);
-    if (heading?.[1] !== undefined) {
-      section = heading[1];
-      if (
-        section === "lockfileVersion" &&
-        !/^ (['"]?)9\.\d+\1$/.test(heading[2] ?? "")
-      ) {
-        throw new UnjudgeableError(`${path} is not lockfile version 9`);
-      }
-    }
-    if (
-      /(?:^|[\s'"(@])(?:link|file|git|git\+\w+|https?):\S/.test(line) &&
-      !/^\s+deprecated: /.test(line)
-    ) {
-      local.push(line);
-    }
-    if (/^patchedDependencies:|patch_hash=/.test(line)) local.push(line);
-    if (section !== "packages" || line.trim() === "") continue;
-    if (pending !== undefined) {
-      const checksum =
-        /^ {4}resolution: \{integrity: (sha512-[\w+/=]+)\}$/.exec(line)?.[1];
-      const at = pending.indexOf("@", 1);
-      const item = {
-        ecosystem: "npm" as const,
-        name: pending.slice(0, at),
-        version: pending.slice(at + 1),
-        checksum,
-      };
-      if (checksum === undefined) {
-        // Not a registry package with a strong checksum. One that was there before is not this pull request's doing, so it is compared as text.
-        local.push(`${pending} ${line}`);
-      } else {
-        packages.push(exactPackage(item, path));
-      }
-      pending = undefined;
-      continue;
-    }
-    const key = /^ {2}(\S.*):$/.exec(line)?.[1];
-    if (key !== undefined) {
-      pending = unquote(key);
-    } else if (!/^(?:packages:$| {4})/.test(line)) {
-      throw new UnjudgeableError(`${path} has a line pnpm does not write`);
-    }
-  }
-  return { packages, local };
-}
-
-/** The lockfile version npm 7 and later write, without the older map beside it. */
-const npmLockfileVersion = 3;
-
-/** Reads a version 3 lockfile. A bundled package is part of the package that carries it, whose checksum covers it. */
-function readNpm(text: string, path: string): Lockfile {
-  const lockfile: unknown = JSON.parse(text);
-  if (!isRecord(lockfile) || lockfile.lockfileVersion !== npmLockfileVersion) {
-    throw new UnjudgeableError(`${path} is not lockfile version 3`);
-  }
-  if (!isRecord(lockfile.packages)) {
-    throw new UnjudgeableError(`${path} has no packages`);
-  }
-  const packages: PackageVersion[] = [];
-  const local: string[] = [];
-  const folder = "node_modules/";
-  for (const [place, entry] of Object.entries(lockfile.packages)) {
-    if (!isRecord(entry)) {
-      throw new UnjudgeableError(`${path} has an entry that is no package`);
-    }
-    if (!place.includes(folder)) continue;
-    if (entry.inBundle === true) continue;
-    const { integrity, name, resolved, version } = entry;
-    const registry =
-      resolved === undefined ||
-      (typeof resolved === "string" &&
-        resolved.startsWith("https://registry.npmjs.org/"));
-    if (
-      !registry ||
-      typeof integrity !== "string" ||
-      typeof version !== "string"
-    ) {
-      local.push(`${place} ${JSON.stringify(entry)}`);
-      continue;
-    }
-    packages.push(
-      exactPackage(
-        {
-          ecosystem: "npm",
-          name:
-            typeof name === "string"
-              ? name
-              : place.slice(place.lastIndexOf(folder) + folder.length),
-          version,
-          checksum: integrity,
-        },
-        path,
-      ),
-    );
-  }
-  return { packages, local };
-}
-
-const cratesIo = "registry+https://github.com/rust-lang/crates.io-index";
-
-/** Reads the lines Cargo itself writes, and refuses any other form of the same TOML rather than skipping it. */
-function readCargo(text: string, path: string): Lockfile {
-  const packages: PackageVersion[] = [];
-  const local: string[] = [];
-  const [header = "", ...blocks] = text.split("[[package]]\n");
-  if (!/^(?:#.*\n|\n)*version = [34]\n\s*$/.test(header)) {
-    throw new UnjudgeableError(`${path} is not lockfile version 3 or 4`);
-  }
-  for (const block of blocks) {
-    const match =
-      /^name = "([^"]+)"\nversion = "([^"]+)"\n(?:source = "([^"]+)"\n)?(?:checksum = "([0-9a-f]{64})"\n)?(?:dependencies = \[\n(?: "[^"]+",\n)*\]\n)?\n*$/.exec(
-        block,
-      );
-    const [, name = "", version = "", source, checksum] = match ?? [];
-    if (match === null) {
-      throw new UnjudgeableError(`${path} has a package Cargo does not write`);
-    }
-    if (source === cratesIo && checksum !== undefined) {
-      packages.push(
-        exactPackage({ ecosystem: "cargo", name, version, checksum }, path),
-      );
-    } else {
-      local.push(`${name} ${version} ${String(source)} ${String(checksum)}`);
-    }
-  }
-  return { packages, local };
-}
-
-const lockfileReaders: ReadonlyMap<
-  string,
-  (text: string, path: string) => Lockfile
-> = new Map([
-  ["pnpm-lock.yaml", readPnpm],
-  ["package-lock.json", readNpm],
-  ["Cargo.lock", readCargo],
-]);
-
 interface ManifestKind {
   readonly lockfiles: readonly string[];
   /** Matches a line that holds one version and nothing else that may change: what comes before the range, the range, and what comes after. */
   readonly line: RegExp;
+  /** Matches a line that begins or ends a part of the file. */
+  readonly boundary: RegExp;
+  /** Matches the boundary that begins a list of dependencies. */
+  readonly dependencies: RegExp;
 }
 
 const range = String.raw`[~^=v]*\d+(?:\.\d+){0,2}(?:-[0-9A-Za-z.-]+)?`;
@@ -222,6 +40,8 @@ const manifests: ReadonlyMap<string, ManifestKind> = new Map([
     {
       lockfiles: ["pnpm-lock.yaml", "package-lock.json"],
       line: new RegExp(String.raw`^(\s*"[^"]+": ")(${range})(",?)$`),
+      boundary: /^\s*(?:"[^"]+": [{[]|[}\]])/,
+      dependencies: /^\s*"(?:d|devD|optionalD|peerD)ependencies": \{/,
     },
   ],
   [
@@ -231,6 +51,8 @@ const manifests: ReadonlyMap<string, ManifestKind> = new Map([
       line: new RegExp(
         String.raw`^(\s+['"]?[^\s'"]+['"]?: ['"]?)(${range})(['"]?)$`,
       ),
+      boundary: /^[^\s#]/,
+      dependencies: /^(?:catalogs?|overrides):/,
     },
   ],
   [
@@ -240,6 +62,8 @@ const manifests: ReadonlyMap<string, ManifestKind> = new Map([
       line: new RegExp(
         String.raw`^([\w-]+ = "|[\w-]+ = \{.*\bversion = "|version = ")(${range})(".*)$`,
       ),
+      boundary: /^\[/,
+      dependencies: /^\[(?:.+\.)?(?:dev-|build-)?dependencies(?:\..+)?\]/,
     },
   ],
 ]);
@@ -249,43 +73,61 @@ function split(path: string): { folder: string; name: string } {
   return { folder: path.slice(0, at), name: path.slice(at) };
 }
 
+function majorOf(version: string): string {
+  return version.slice(0, version.indexOf("."));
+}
+
 /** Whether this action can judge a change to the file at a path. */
 export function isJudgeable(path: string): boolean {
   const { name } = split(path);
   return lockfileReaders.has(name) || manifests.has(name);
 }
 
+/** Whether one of the changed lockfiles covers the manifest at a path. */
+function isCovered(
+  path: string,
+  kind: ManifestKind,
+  lockfiles: ReadonlyMap<string, Lockfile>,
+): boolean {
+  const own = split(path).folder;
+  return [...lockfiles].some(([lockfile, { members }]) => {
+    const { folder, name } = split(lockfile);
+    if (!kind.lockfiles.includes(name) || !own.startsWith(folder)) return false;
+    const inside = own.slice(folder.length, -1);
+    return members?.has(inside === "" ? "." : inside) ?? true;
+  });
+}
+
 /**
- * Checks that a manifest differs only in plain versions, line by line, and that its lockfile changed with it.
+ * Checks that a manifest differs only in the plain versions of its dependencies, line by line.
  * @returns the first dependency that moves to another major version.
  */
 function manifestMajor(
   file: ChangedFile,
   kind: ManifestKind,
-  paths: ReadonlySet<string>,
 ): string | undefined {
-  let { folder } = split(file.path);
-  while (!kind.lockfiles.some((lockfile) => paths.has(folder + lockfile))) {
-    if (folder === "") {
-      throw new UnjudgeableError(`${file.path} changed without its lockfile`);
-    }
-    folder = split(folder.slice(0, -1)).folder;
-  }
+  const other = new UnjudgeableError(
+    `${file.path} changes more than its versions`,
+  );
   const before = file.before.split("\n");
   const after = file.after.split("\n");
-  if (before.length !== after.length) {
-    throw new UnjudgeableError(`${file.path} changes more than its versions`);
-  }
+  if (before.length !== after.length) throw other;
+  const number = /\d+/;
   let major: string | undefined;
+  let inDependencies = false;
   for (const [index, line] of after.entries()) {
-    const old = before[index];
-    if (old === line) continue;
-    const from = kind.line.exec(old ?? "");
+    if (kind.boundary.test(line)) inDependencies = kind.dependencies.test(line);
+    if (before[index] === line) continue;
+    const from = kind.line.exec(before[index] ?? "");
     const to = kind.line.exec(line);
-    if (from === null || to?.[1] !== from[1] || to?.[3] !== from[3]) {
-      throw new UnjudgeableError(`${file.path} changes more than its versions`);
+    if (
+      !inDependencies ||
+      from === null ||
+      to?.[1] !== from[1] ||
+      to?.[3] !== from[3]
+    ) {
+      throw other;
     }
-    const number = /\d+/;
     if (number.exec(from[2] ?? "")?.[0] !== number.exec(to?.[2] ?? "")?.[0]) {
       major ??= /[@\w/.-]+/.exec(line)?.[0];
     }
@@ -336,68 +178,117 @@ function listedUpdates(messages: readonly string[]): Listed[] {
   return listed;
 }
 
+/** What one lockfile brings in that it did not have at the same place before. */
+function lockfileChanges(
+  path: string,
+  before: Lockfile,
+  after: Lockfile,
+  targeted: ReadonlySet<string>,
+): Changes {
+  const foreign = (text: string): UnjudgeableError =>
+    new UnjudgeableError(
+      `${path} changes something that is not from a registry: ${text}`,
+    );
+  for (const text of after.local) {
+    if (!before.local.has(text)) throw foreign(text);
+  }
+  const versions = [...after.packages].flatMap(([id, item]) =>
+    before.packages.get(id)?.checksum === item.checksum ? [] : [item],
+  );
+  let major: string | undefined;
+  for (const [place, { name, target, direct }] of after.uses) {
+    const old = before.uses.get(place)?.target;
+    if (old === target) continue;
+    // pnpm writes the peers a package was resolved with behind it, in brackets.
+    const bare = target.replace(/\(.*$/, "");
+    const item =
+      after.packages.get(`${name}@${bare}`) ?? after.packages.get(bare);
+    if (item === undefined || target.includes("patch_hash=")) {
+      throw foreign(`${name} ${target}`);
+    }
+    versions.push(item);
+    const oldVersion = old?.replace(/\(.*$/, "").replace(/^.+@/, "");
+    if (
+      oldVersion !== undefined &&
+      majorOf(oldVersion) !== majorOf(item.version) &&
+      (direct || targeted.has(name))
+    ) {
+      major ??= name;
+    }
+  }
+  return { versions, major };
+}
+
+function named(lockfiles: readonly Lockfile[], name: string): PackageVersion[] {
+  return lockfiles.flatMap(({ packages }) =>
+    [...packages.values()].filter((item) => item.name === name),
+  );
+}
+
 /**
  * Reads what a pull request changes.
  *
- * A major version is looked for in the manifests, which name what the repository asks for, and in Dependabot's own list, which also names the indirect packages it set out to update. An indirect package that changes major only because its parent was updated is not counted.
+ * Lockfiles are compared place by place, not as sets of versions, so that a version one package already used is judged again when another package starts to use it. A major version is looked for in the manifests, at every place where a manifest's own dependency is resolved, and for every package Dependabot says it set out to update. An indirect package that changes major only because its parent was updated is not counted.
  * @throws an UnjudgeableError when anything other than registry versions changes.
  */
 export function readChanges(
   files: readonly ChangedFile[],
   commitMessages: readonly string[],
 ): Changes {
-  const paths = new Set(files.map(({ path }) => path));
-  const versions = new Map<string, PackageVersion>();
-  const held: PackageVersion[] = [];
-  const now: PackageVersion[] = [];
-  let major: string | undefined;
-  const key = (item: PackageVersion): string =>
-    [item.ecosystem, item.name, item.version, item.checksum].join(" ");
+  const listed = listedUpdates(commitMessages);
+  const targeted = new Set(listed.map(({ name }) => name));
+  const before = new Map<string, Lockfile>();
+  const after = new Map<string, Lockfile>();
   for (const file of files) {
-    const { name } = split(file.path);
-    const manifest = manifests.get(name);
-    const read = lockfileReaders.get(name);
-    if (manifest !== undefined) major ??= manifestMajor(file, manifest, paths);
+    const read = lockfileReaders.get(split(file.path).name);
     if (read === undefined) continue;
-    const before = read(file.before, file.path);
-    const after = read(file.after, file.path);
-    const known = new Set(before.packages.map(key));
-    const local = new Set(before.local);
-    const moved = after.local.find((entry) => !local.has(entry));
-    if (moved !== undefined) {
-      throw new UnjudgeableError(
-        `${file.path} changes something that is not from a registry: ${moved.trim()}`,
-      );
-    }
-    for (const item of after.packages) {
-      if (!known.has(key(item))) versions.set(key(item), item);
-    }
-    held.push(...before.packages);
-    now.push(...after.packages);
+    before.set(file.path, read(file.before, file.path));
+    after.set(file.path, read(file.after, file.path));
   }
-  const introduced = [...versions.values()];
-  for (const { name, version, major: marked } of listedUpdates(
-    commitMessages,
-  )) {
-    const named = (item: PackageVersion): boolean => item.name === name;
-    const present = now.filter(named);
-    if (present.length === 0) {
+  const versions: PackageVersion[] = [];
+  let major = listed.find((update) => update.major)?.name;
+  for (const file of files) {
+    const kind = manifests.get(split(file.path).name);
+    if (kind === undefined) continue;
+    if (!isCovered(file.path, kind, after)) {
+      throw new UnjudgeableError(`${file.path} changed without its lockfile`);
+    }
+    major ??= manifestMajor(file, kind);
+  }
+  for (const [path, lockfile] of after) {
+    const old = before.get(path);
+    if (old === undefined) continue;
+    const changes = lockfileChanges(path, old, lockfile, targeted);
+    versions.push(...changes.versions);
+    major ??= changes.major;
+  }
+  for (const { name, version } of listed) {
+    const held = named([...after.values()], name);
+    const [first] = held;
+    if (first === undefined) {
       throw new UnjudgeableError(`no lockfile holds ${name}`);
     }
-    // The list can name an older version than the lockfile took, so without an exact match every version held is dated.
-    const exact = present.filter((item) => item.version === version);
-    for (const item of exact.length > 0 ? exact : present) {
-      versions.set(key(item), item);
-    }
-    const known = new Set(
-      held.filter(named).map((item) => majorOf(item.version)),
+    // The list can name another version than the lockfile took. That one is dated too, without a checksum to compare.
+    versions.push(
+      held.find((item) => item.version === version) ?? {
+        ...first,
+        version,
+        checksum: undefined,
+      },
     );
-    const targets = [
-      version,
-      ...introduced.filter(named).map((item) => item.version),
-    ];
-    const leaves = targets.some((target) => !known.has(majorOf(target)));
-    if (marked || (known.size > 0 && leaves)) major ??= name;
+    const old = named([...before.values()], name).map((item) => item.version);
+    const added = held.filter((item) => !old.includes(item.version));
+    const majors = new Set(old.map(majorOf));
+    const leaves = [version, ...added.map((item) => item.version)].some(
+      (target) => !majors.has(majorOf(target)),
+    );
+    if (majors.size > 0 && leaves) major ??= name;
   }
-  return { versions: [...versions.values()], major };
+  const unique = new Map(
+    versions.map((item) => [
+      [item.ecosystem, item.name, item.version, item.checksum].join(" "),
+      item,
+    ]),
+  );
+  return { versions: [...unique.values()], major };
 }

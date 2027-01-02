@@ -201,7 +201,7 @@ jobs:
           private-key: ${{ secrets.MERGE_APP_PRIVATE_KEY }}
       - uses: ExaDev/merge-when/dependency-updates@v1
         with:
-          required-check: Required checks
+          required-check: Required checks # the exact name of your aggregate job
           merge-token: ${{ steps.app.outputs.token }}
 ```
 
@@ -211,7 +211,7 @@ Each run looks at every open Dependabot pull request and merges it when all of t
 - Every commit is one GitHub signed for Dependabot.
 - It changes only plain versions in `package.json`, `pnpm-workspace.yaml` and `Cargo.toml`, each together with its lockfile, and the lockfiles `pnpm-lock.yaml` (version 9), `package-lock.json` (version 3) and `Cargo.lock` (version 3 or 4).
 - No dependency moves to another major version, whether on its own or inside a group. An indirect package that changes major only because its parent was updated doesn't count.
-- Every version that is new to a lockfile, indirect ones included, was published at least `minimum-age-days` ago according to npm or crates.io, and has the checksum the registry gives for it. Security updates are no exception.
+- Every version that is new to a lockfile, or that another package starts to use, indirect ones included, was published at least `minimum-age-days` ago according to npm or crates.io, and has the checksum the registry gives for it. Security updates are no exception.
 
 Anything else is left open, and the log says why. Nothing is ever merged because a lookup failed: if a registry doesn't answer, or doesn't know the version, the pull request stays open and the run fails, so that somebody sees it.
 

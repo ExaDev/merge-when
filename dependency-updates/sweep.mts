@@ -1,11 +1,9 @@
 import {
-  type ChangedFile,
-  type PackageVersion,
-  isJudgeable,
   isRecord,
-  readChanges,
+  type PackageVersion,
   UnjudgeableError,
-} from "./versions.mts";
+} from "./lockfiles.mts";
+import { type ChangedFile, isJudgeable, readChanges } from "./versions.mts";
 
 /** The part of `fetch` this action uses, so that tests can answer in its place. */
 export type Fetcher = (
@@ -55,6 +53,8 @@ const comparisonFileLimit = 300;
 const pageSize = 100;
 const requestTimeout = 30_000;
 const millisecondsPerDay = 86_400_000;
+/** A date with its time, in UTC. JavaScript would read less than that as the start of a year or a day. */
+const fullTime = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|\+00:00)$/;
 /** crates.io refuses requests that do not say what sends them. */
 const userAgent = "merge-when (https://github.com/ExaDev/merge-when)";
 
@@ -189,7 +189,7 @@ async function publishedAt(
   const expected = npm
     ? textAt(record, "dist", "integrity")
     : textAt(record, "checksum");
-  if (expected !== checksum) {
+  if (checksum !== undefined && expected !== checksum) {
     throw new UnjudgeableError(
       `the lockfile's checksum for ${name} ${version} is not the registry's`,
     );
@@ -197,13 +197,13 @@ async function publishedAt(
   if (!npm && at(record, "yanked") !== false) {
     throw new UnjudgeableError(`${name} ${version} was withdrawn`);
   }
-  const published = new Date(
-    npm ? textAt(answer, "time", version) : textAt(record, "created_at"),
-  );
-  if (Number.isNaN(published.getTime())) {
-    throw new TypeError(`${url} gives no date for ${version}`);
+  const time = npm
+    ? textAt(answer, "time", version)
+    : textAt(record, "created_at");
+  if (!fullTime.test(time) || Number.isNaN(Date.parse(time))) {
+    throw new TypeError(`${url} gives no full date for ${version}`);
   }
-  return published;
+  return new Date(time);
 }
 
 /** Refuses a pull request whose head commit has not passed every check, the required one among them. */
@@ -239,10 +239,10 @@ async function checksPassed(
     throw new NotYetError(`${options.requiredCheck} has not run`);
   }
   const combined = await github(options, `commits/${commit}/status`);
-  if (
-    listAt(combined, "statuses").length > 0 &&
-    at(combined, "state") !== "success"
-  ) {
+  // GitHub calls a commit without any status pending.
+  const none =
+    at(combined, "state") === "pending" && at(combined, "total_count") === 0;
+  if (!none && at(combined, "state") !== "success") {
     throw new NotYetError("a commit status has not passed");
   }
 }
@@ -358,7 +358,7 @@ async function judgeAndMerge(
   await oldEnough(options, versions);
   const summary = `${String(versions.length)} versions, all at least ${String(options.minimumAgeDays)} days old`;
   if (options.dryRun) return `dry run, not merged: ${summary}`;
-  // The merge request names the commit, so GitHub refuses it when the head has moved. It cannot name the base branch, so that is read again just before.
+  // The merge request names the commit, so GitHub refuses it when the head has moved. It cannot name the base branch, so that is read again just before, and only somebody who may merge anyway could still change it.
   assertSame(options, await github(options, path), head, base);
   await request(
     options,

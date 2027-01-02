@@ -1,234 +1,25 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Fetcher, type Outcome, sweep } from "./sweep.mts";
-
-const now = new Date("2026-03-20T12:00:00Z");
-const old = "2026-03-01T00:00:00Z";
-const fourteenHoursAgo = "2026-03-19T22:00:00Z";
-const npm = "https://registry.npmjs.org/";
-const ok = 200;
-const notFound = 404;
-const contents = "contents/";
-/** A SHA-256 checksum has this many bytes, each two hexadecimal digits. */
-const sha256Bytes = 32;
-
-/** The checksum both the sample lockfiles and the sample registry give for a package file. */
-function sha512(entry: string): string {
-  return `sha512-${Buffer.from(entry).toString("base64")}`;
-}
-
-/** The lines pnpm writes for one package, with the registry's checksum unless another resolution is given. */
-function pnpmPackage(
-  entry: string,
-  resolution = `{integrity: ${sha512(entry)}}`,
-): string {
-  return `  '${entry}':\n    resolution: ${resolution}\n    engines: {node: '>=18'}\n`;
-}
-
-/** A pnpm lockfile that holds these packages, each a `name@version` or the lines of one. */
-function pnpmLock(...packages: readonly string[]): string {
-  const blocks = packages.map((item) =>
-    item.includes("\n") ? item : pnpmPackage(item),
-  );
-  return `lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n      simple-git: 3.0.0\n\npackages:\n\n${blocks.join("\n")}\nsnapshots:\n\n  'ignored@9.9.9': {}\n`;
-}
-
-function manifest(dependencies: Readonly<Record<string, string>>): string {
-  return JSON.stringify({ name: "sample", dependencies }, undefined, "  ");
-}
-
-/** An npm registry page that publishes each version of a package at a time. */
-function published(
-  name: string,
-  times: Readonly<Record<string, string>>,
-): unknown {
-  const versions: Record<string, unknown> = {};
-  for (const version of Object.keys(times)) {
-    const integrity = sha512(`${name}@${version}`);
-    versions[version] = { name, version, dist: { integrity } };
-  }
-  return { time: times, versions };
-}
-
-/** The message Dependabot writes, with one list entry per update. */
-function message(
-  ...updates: readonly (readonly [
-    name: string,
-    version: string,
-    update?: string,
-  ])[]
-): string {
-  const entries = updates.map(([name, version, update]) =>
-    [
-      `- dependency-name: "${name}"`,
-      `  dependency-version: ${version}`,
-      ...(update === undefined
-        ? ["  dependency-type: indirect"]
-        : [`  update-type: version-update:semver-${update}`]),
-    ].join("\n"),
-  );
-  return `build(deps): bump\n\n---\nupdated-dependencies:\n${entries.join("\n")}\n...\n\nSigned-off-by: dependabot[bot] <support@github.com>`;
-}
-
-const required = {
-  name: "Required checks",
-  status: "completed",
-  conclusion: "success",
-  app: { slug: "github-actions" },
-};
-
-interface Sample {
-  /** Each changed file, before and after. */
-  readonly files: Readonly<Record<string, readonly [string, string]>>;
-  readonly message: string;
-  /** Registry pages by address. A missing one answers 404, and `down` does not answer. */
-  readonly registry?: Readonly<Record<string, unknown>>;
-  /** Replaces parts of the one commit. */
-  readonly commit?: Readonly<Record<string, unknown>>;
-  /** Replaces parts of GitHub's comparison. */
-  readonly comparison?: Readonly<Record<string, unknown>>;
-  readonly checks?: readonly unknown[];
-  readonly checkCount?: number;
-  readonly status?: string;
-  /** Replaces parts of the pull request when it is read again before the merge. */
-  readonly changed?: Readonly<Record<string, unknown>>;
-  readonly dryRun?: boolean;
-  readonly mergeStatus?: number;
-}
-
-/** Runs one sweep over a single Dependabot pull request described by the sample. */
-async function run(
-  sample: Sample,
-): Promise<{ outcome: Outcome; merges: string[] }> {
-  const merges: string[] = [];
-  const repo = "https://api.example.com/repos/o/r/";
-  const pullRequest = {
-    number: 7,
-    state: "open",
-    draft: false,
-    user: { login: "dependabot[bot]" },
-    head: { sha: "head", repo: { full_name: "o/r" } },
-    base: { ref: "main" },
-  };
-  const checks = sample.checks ?? [required];
-  const pages: Record<string, unknown> = {
-    pulls: [pullRequest, { number: 8, user: { login: "someone" } }],
-    "pulls/7": { ...pullRequest, ...sample.changed },
-    "commits/head/check-runs": {
-      total_count: sample.checkCount ?? checks.length,
-      check_runs: checks,
-    },
-    "commits/head/status": {
-      state: sample.status ?? "pending",
-      statuses: sample.status === undefined ? [] : [{}],
-    },
-    "compare/main...head": {
-      merge_base_commit: { sha: "base" },
-      total_commits: 1,
-      commits: [
-        {
-          author: { login: "dependabot[bot]" },
-          committer: { login: "web-flow" },
-          commit: { message: sample.message, verification: { verified: true } },
-          ...sample.commit,
-        },
-      ],
-      files: Object.keys(sample.files).map((filename) => ({
-        filename,
-        status: "modified",
-      })),
-      ...sample.comparison,
-    },
-  };
-  const answer = (
-    status: number,
-    body: string,
-  ): Awaited<ReturnType<Fetcher>> => ({
-    ok: status === ok,
-    status,
-    text: async () => Promise.resolve(body),
-  });
-  const page = (found: unknown): Awaited<ReturnType<Fetcher>> =>
-    found === undefined
-      ? answer(notFound, "")
-      : answer(ok, JSON.stringify(found));
-  const fetcher: Fetcher = async (url, init) => {
-    if (init.method === "PUT") {
-      const status = sample.mergeStatus ?? ok;
-      if (status === ok) merges.push(`${url} ${init.body ?? ""}`);
-      return Promise.resolve(answer(status, "{}"));
-    }
-    if (!url.startsWith(repo)) {
-      const found = sample.registry?.[url];
-      return found === "down"
-        ? Promise.reject(new Error("no answer"))
-        : Promise.resolve(page(found));
-    }
-    const [path = "", query = ""] = url.slice(repo.length).split("?");
-    if (path.startsWith(contents)) {
-      const sides =
-        sample.files[decodeURIComponent(path.slice(contents.length))];
-      return Promise.resolve(
-        answer(ok, sides?.[query === "ref=base" ? 0 : 1] ?? ""),
-      );
-    }
-    return Promise.resolve(page(pages[path]));
-  };
-  const outcomes = await sweep(
-    {
-      repository: "o/r",
-      apiUrl: "https://api.example.com",
-      readToken: "read",
-      mergeToken: "merge",
-      requiredCheck: "Required checks",
-      minimumAgeDays: 7,
-      mergeMethod: "rebase",
-      dryRun: sample.dryRun ?? false,
-      now,
-      fetcher,
-    },
-    "main",
-  );
-  assert.equal(outcomes.length, 1, "only Dependabot's pull request is judged");
-  const [outcome] = outcomes;
-  assert.ok(outcome);
-  return { outcome, merges };
-}
-
-/** A patch update of one direct package, which is old enough unless a test says otherwise. */
-const patch = {
-  files: {
-    "package.json": [manifest({ left: "1.0.0" }), manifest({ left: "1.0.1" })],
-    "pnpm-lock.yaml": [pnpmLock("left@1.0.0"), pnpmLock("left@1.0.1")],
-  },
-  message: message(["left", "1.0.1", "patch"]),
-  registry: { [`${npm}left`]: published("left", { "1.0.1": old }) },
-} satisfies Sample;
-
-async function expectMerged(sample: Sample): Promise<void> {
-  const { outcome, merges } = await run(sample);
-  assert.equal(outcome.verdict, "merged", outcome.reason);
-  assert.equal(merges.length, 1);
-}
-
-async function expectHeld(
-  sample: Sample,
-  verdict: Outcome["verdict"],
-  reason: Readonly<RegExp>,
-): Promise<void> {
-  const { outcome, merges } = await run(sample);
-  assert.equal(outcome.verdict, verdict, outcome.reason);
-  assert.match(outcome.reason, reason);
-  assert.deepEqual(merges, []);
-}
-
-/** The patch sample with other lockfile contents. */
-function withLock(before: string, after: string): Sample {
-  return {
-    ...patch,
-    files: { ...patch.files, "pnpm-lock.yaml": [before, after] },
-  };
-}
+import {
+  expectHeld,
+  expectMerged,
+  fourteenHoursAgo,
+  manifest,
+  message,
+  npm,
+  old,
+  patch,
+  pnpmLock,
+  pnpmPackage,
+  pnpmTree,
+  published,
+  required,
+  run,
+  type Sample,
+  sha256Bytes,
+  sha512,
+  withLock,
+} from "./samples.mts";
 
 await test("merges an old enough patch at the commit it judged", async () => {
   const { outcome, merges } = await run(patch);
@@ -353,7 +144,8 @@ await test("fails, and merges nothing, when a registry does not answer in full",
     [published("left", { "1.0.0": old }), /does not describe 1\.0\.1/],
     [{ time: { "1.0.1": old } }, /does not describe 1\.0\.1/],
     [published("other", { "1.0.1": old }), /does not describe 1\.0\.1/],
-    [published("left", { "1.0.1": "soon" }), /no date/],
+    [published("left", { "1.0.1": "soon" }), /no full date/],
+    [published("left", { "1.0.1": "2000" }), /no full date/],
   ];
   for (const [answer, reason] of cases) {
     await expectHeld(
@@ -397,11 +189,14 @@ await test("leaves sources other than a registry, and forms pnpm does not write,
       /not from a registry/,
     ],
     [
-      pnpmLock("left@1.0.1").replace("simple-git: 3.0.0", "own: link:../own"),
+      pnpmLock("left@1.0.1").replace("version: 3.0.0", "version: link:../own"),
       /not from a registry/,
     ],
     [
-      pnpmLock("left@1.0.1").replace("3.0.0", "3.0.0(patch_hash=abc)"),
+      pnpmLock("left@1.0.1").replace(
+        "version: 3.0.0",
+        "version: 3.0.0(patch_hash=abc)",
+      ),
       /not from a registry/,
     ],
     [
@@ -475,6 +270,123 @@ await test("leaves changes that are not plain version updates to a person", asyn
   }
 });
 
+await test("leaves versions outside the dependency lists to a person", async () => {
+  const json = (node: string): string =>
+    `{\n  "dependencies": {\n    "left": "1.0.0"\n  },\n  "engines": {\n    "node": "${node}"\n  }\n}`;
+  await expectHeld(
+    {
+      ...patch,
+      files: {
+        ...patch.files,
+        "package.json": [json("22.12.0"), json("22.13.0")],
+      },
+    },
+    "person",
+    /more than its versions/,
+  );
+});
+
+await test("leaves a manifest its lockfile does not cover to a person", async () => {
+  await expectHeld(
+    {
+      ...patch,
+      files: {
+        "packages/a/package.json": patch.files["package.json"],
+        "pnpm-lock.yaml": patch.files["pnpm-lock.yaml"],
+      },
+    },
+    "person",
+    /packages\/a\/package\.json changed without its lockfile/,
+  );
+});
+
+await test("judges a version again when another package starts to use it", async () => {
+  const packages = ["parent@1.0.0", "deep@1.9.0", "deep@2.0.0"];
+  const other = { b: { deep: "2.0.0" } };
+  const tree = (parent: string, deep: string): string =>
+    pnpmTree(
+      [...packages, `parent@${parent}`],
+      { a: { parent }, ...other },
+      { [`parent@${parent}`]: { deep } },
+    );
+  const sample = (listed: string, deepAge: string): Sample => ({
+    files: {
+      "pnpm-lock.yaml": [tree("1.0.0", "1.9.0"), tree("1.0.1", "2.0.0")],
+    },
+    message: listed,
+    registry: {
+      [`${npm}parent`]: published("parent", { "1.0.1": old }),
+      [`${npm}deep`]: published("deep", { "2.0.0": deepAge }),
+    },
+  });
+  const parentOnly = message(["parent", "1.0.1", "patch"]);
+  await expectHeld(
+    sample(parentOnly, fourteenHoursAgo),
+    "waiting",
+    /deep 2\.0\.0/,
+  );
+  await expectMerged(sample(parentOnly, old));
+});
+
+await test("leaves a major one importer makes to a version another already had to a person", async () => {
+  const tree = (left: string): string =>
+    pnpmTree(
+      ["left@1.0.0", "left@2.0.0"],
+      { a: { left }, b: { left: "2.0.0" } },
+      {},
+    );
+  await expectHeld(
+    {
+      files: { "pnpm-lock.yaml": [tree("1.0.0"), tree("2.0.0")] },
+      message: message(["left", "2.0.0"]),
+      registry: { [`${npm}left`]: published("left", { "2.0.0": old }) },
+    },
+    "person",
+    /left moves/,
+  );
+});
+
+await test("leaves a link another importer already had to a person", async () => {
+  const tree = (left: string, helper: string): string =>
+    pnpmTree(
+      [`left@${left}`, "helper@1.0.0"],
+      { a: { left, helper }, b: { helper: "link:../helper" } },
+      {},
+    );
+  await expectHeld(
+    {
+      ...patch,
+      files: {
+        "pnpm-lock.yaml": [
+          tree("1.0.0", "1.0.0"),
+          tree("1.0.1", "link:../helper"),
+        ],
+      },
+    },
+    "person",
+    /not from a registry: helper link/,
+  );
+});
+
+await test("follows an alias to the package it installs", async () => {
+  const tree = (left: string): string =>
+    pnpmTree(
+      [`left@${left}`, "real@4.0.0"],
+      { ".": { left } },
+      { [`left@${left}`]: { short: "real@4.0.0" } },
+    );
+  const sample = (time: string): Sample => ({
+    ...patch,
+    files: { "pnpm-lock.yaml": [tree("1.0.0"), tree("1.0.1")] },
+    registry: {
+      ...patch.registry,
+      [`${npm}real`]: published("real", { "4.0.0": time }),
+    },
+  });
+  await expectMerged(sample(old));
+  await expectHeld(sample(fourteenHoursAgo), "waiting", /real 4\.0\.0/);
+});
+
 await test("reads a catalogue in the workspace file as versions", async () => {
   const workspace = (left: string): string =>
     `packages:\n  - 'packages/*'\n\ncatalog:\n  left: ${left}\n`;
@@ -513,18 +425,16 @@ await test("leaves a commit that does not list its updates to a person", async (
   );
 });
 
-await test("goes by the lockfile when Dependabot lists an older version than it took", async () => {
-  const stale = message(["left", "1.0.0", "patch"]);
-  await expectMerged({ ...patch, message: stale });
+await test("dates both versions when Dependabot lists another than the lockfile took", async () => {
+  const listed = { ...patch, message: message(["left", "1.0.2", "patch"]) };
+  const pages = (time: string): Sample["registry"] => ({
+    [`${npm}left`]: published("left", { "1.0.1": old, "1.0.2": time }),
+  });
+  await expectMerged({ ...listed, registry: pages(old) });
   await expectHeld(
-    {
-      files: {
-        "pnpm-lock.yaml": [pnpmLock("left@1.0.0"), pnpmLock("left@2.0.0")],
-      },
-      message: stale,
-    },
-    "person",
-    /left moves/,
+    { ...listed, registry: pages(fourteenHoursAgo) },
+    "waiting",
+    /left 1\.0\.2/,
   );
 });
 
@@ -583,8 +493,10 @@ await test("waits when GitHub refuses the merge, and fails on any other error", 
 
 await test("dates the packages of a Cargo lockfile", async () => {
   const sum = "ab".repeat(sha256Bytes);
+  const unused =
+    '\n[[patch.unused]]\nname = "spare"\nversion = "1.0.0"\nsource = "git+https://example.com/spare#abc"\n';
   const cargo = (version: string, source: string, checksum = sum): string =>
-    `# generated\nversion = 4\n\n[[package]]\nname = "own"\nversion = "0.1.0"\ndependencies = [\n "rustix",\n]\n\n[[package]]\nname = "rustix"\nversion = "${version}"\nsource = ${source}\nchecksum = "${checksum}"\n`;
+    `# generated\nversion = 4\n\n[[package]]\nname = "own"\nversion = "0.1.0"\ndependencies = [\n "rustix",\n]\n\n[[package]]\nname = "rustix"\nversion = "${version}"\nsource = ${source}\nchecksum = "${checksum}"\n${unused}`;
   const registry = '"registry+https://github.com/rust-lang/crates.io-index"';
   const toml = (version: string, features: string): string =>
     `[dependencies]\nrustix = { version = "${version}", ${features} }\n`;
@@ -676,13 +588,20 @@ await test("dates the packages of an npm lockfile", async () => {
           integrity: sha512(`left@${version}`),
           ...entry,
         },
-        "node_modules/left/node_modules/in": { version, inBundle: true },
+        "node_modules/held": { version: "1.0.0", inBundle: true },
       },
     });
-  const resolved = `${npm}left/-/left.tgz`;
+  const address = (version: string): string =>
+    `${npm}left/-/left-${version}.tgz`;
+  const resolved = address("1.0.1");
   const sample = (after: string): Sample => ({
     ...patch,
-    files: { "package-lock.json": [lock("1.0.0", { resolved }), after] },
+    files: {
+      "package-lock.json": [
+        lock("1.0.0", { resolved: address("1.0.0") }),
+        after,
+      ],
+    },
   });
   await expectMerged(sample(lock("1.0.1", { resolved })));
   await expectMerged(sample(lock("1.0.1", {})));
@@ -695,6 +614,16 @@ await test("dates the packages of an npm lockfile", async () => {
     sample(lock("1.0.1", { resolved, integrity: "sha512-b3RoZXI=" })),
     "person",
     /checksum for left/,
+  );
+  await expectHeld(
+    sample(lock("1.0.1", { resolved: `${npm}right/-/right-1.0.1.tgz` })),
+    "person",
+    /not from a registry/,
+  );
+  await expectHeld(
+    sample(lock("1.0.1", { resolved: address("1.0.1"), inBundle: true })),
+    "person",
+    /not from a registry/,
   );
   await expectHeld(
     sample(lock("1.0.1", { resolved }, 2)),

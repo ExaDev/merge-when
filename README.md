@@ -168,6 +168,64 @@ jobs:
             behind
 ```
 
+## Merging dependency updates
+
+`ExaDev/merge-when/dependency-updates` merges Dependabot's minor and patch pull requests into the default branch, but only versions that have been public for seven days. A package that was taken over is usually found out and withdrawn within that time.
+
+```yaml
+name: Dependency updates
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: dependency-updates
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read
+  statuses: read
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ExaDev/merge-when/dependency-updates@v1
+        with:
+          required-check: Required checks
+```
+
+Each run looks at every open Dependabot pull request and merges it when all of this holds:
+
+- Its head commit has passed every check, `required-check` among them, and every commit is Dependabot's own.
+- It changes only `package.json`, `pnpm-workspace.yaml`, `Cargo.toml` and the lockfiles `pnpm-lock.yaml` (version 9), `package-lock.json` and `Cargo.lock`.
+- No dependency moves to another major version, whether on its own or inside a group.
+- Every version the lockfiles did not name before, indirect ones included, was published at least `minimum-age-days` ago, according to npm or crates.io. Security updates are no exception.
+
+Anything else is left open, and the log says why. Nothing is ever merged because a lookup failed: if a registry doesn't answer, or doesn't know the version, the pull request stays open and the run fails, so that somebody sees it.
+
+**A pull request that is too young is not forgotten.** The next scheduled run judges it again from the start, so it merges within one interval of its youngest version reaching the age. That is why the workflow needs a `schedule`.
+
+**To merge an urgent fix sooner**, read what the new version changes, then merge the pull request yourself, with the button or `gh pr merge <number> --rebase`. The action is not a required check, so it doesn't stand in the way.
+
+The merge is pinned to the commit that was judged. Don't use GitHub's own auto-merge on the same pull requests: it would also merge a newer commit that Dependabot pushes later, without the age check.
+
+| Input              | Default        | Meaning                                                                                                                              |
+| ------------------ | -------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `required-check`   | required       | The check run that must have succeeded                                                                                               |
+| `minimum-age-days` | `7`            | How long every new version must have been public                                                                                     |
+| `base`             | default branch | The branch a pull request must target                                                                                                |
+| `merge-method`     | `rebase`       | `rebase`, `squash` or `merge`                                                                                                        |
+| `merge-token`      | `github.token` | Performs the merge. One made with `GITHUB_TOKEN` starts no further workflow, so use a GitHub App's token where a release must follow |
+| `read-token`       | `github.token` | Reads pull requests, checks and files                                                                                                |
+| `dry-run`          | `false`        | Anything else only reports                                                                                                           |
+
+The `merged` output lists the numbers of the merged pull requests.
+
 ## Lost connections
 
 A read of GitHub's API that never got an answer, or got a gateway error (502, 503 or 504), is tried again before the run fails, as is a fetch or push whose connection failed. A write through the API is never repeated, since one that lost its answer may have been applied.

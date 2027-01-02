@@ -11,7 +11,7 @@
   "scripts": {
     "prepare": "husky",
     "typecheck": "tsc",
-    "test": "bats test && node --test scripts/*.test.mts",
+    "test": "bats test && node --test scripts/*.test.mts dependency-updates/*.test.mts",
     "shellcheck": "shellcheck merge.sh",
     "lint": "eslint .",
     "lint:fix": "eslint --fix .",

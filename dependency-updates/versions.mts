@@ -38,7 +38,7 @@ const manifests: ReadonlyMap<string, ManifestKind> = new Map([
   [
     "package.json",
     {
-      lockfiles: ["pnpm-lock.yaml", "package-lock.json"],
+      lockfiles: ["pnpm-lock.yaml"],
       line: new RegExp(String.raw`^(\s*"[^"]+": ")(${range})(",?)$`),
       boundary: /^\s*(?:"[^"]+": [{[]|[}\]])/,
       dependencies: /^\s*"(?:d|devD|optionalD|peerD)ependencies": \{/,
@@ -178,19 +178,27 @@ function listedUpdates(messages: readonly string[]): Listed[] {
   return listed;
 }
 
-/** Refuses a setting that a lockfile changes without the manifest it comes from, or that the lockfile did not hold before. */
+/** Refuses a setting that a lockfile changes, adds or drops without a change to the manifest it comes from, or that only one of the two lockfiles holds. */
 function assertSettings(
   path: string,
   before: Lockfile,
   after: Lockfile,
   changed: ReadonlySet<string>,
 ): void {
-  for (const [place, { value, manifest }] of after.settings) {
+  for (const place of new Set([
+    ...before.settings.keys(),
+    ...after.settings.keys(),
+  ])) {
     const old = before.settings.get(place);
-    if (old?.value === value) continue;
-    if (old === undefined || !changed.has(split(path).folder + manifest)) {
+    const updated = after.settings.get(place);
+    if (old?.value === updated?.value) continue;
+    if (
+      old === undefined ||
+      updated === undefined ||
+      !changed.has(split(path).folder + updated.manifest)
+    ) {
       throw new UnjudgeableError(
-        `${path} changes a setting its manifest does not: ${value}`,
+        `${path} changes a setting its manifest does not: ${String(updated?.value ?? old?.value)}`,
       );
     }
   }
@@ -224,7 +232,6 @@ function lockfileChanges(
     if (item === undefined || target.includes("patch_hash=")) {
       throw foreign(`${name} ${target}`);
     }
-    versions.push(item);
     const oldVersion = old?.replace(/\(.*$/, "").replace(/^.+@/, "");
     if (
       oldVersion !== undefined &&

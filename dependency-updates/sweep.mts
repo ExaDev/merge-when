@@ -223,7 +223,12 @@ async function checksPassed(
     "check_runs",
   );
   const summary = await github(options, `commits/${commit}/check-runs`);
-  if (at(summary, "total_count") !== runs.length) {
+  // A run that starts between two pages can push another onto both.
+  const distinct = new Set(runs.map((run) => at(run, "id")));
+  if (
+    at(summary, "total_count") !== runs.length ||
+    distinct.size !== runs.length
+  ) {
     throw new Error("GitHub did not list every check run");
   }
   const passed = new Set(["success", "skipped", "neutral"]);

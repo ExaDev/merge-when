@@ -12,7 +12,7 @@ const contents = "contents/";
 export const sha256Bytes = 32;
 
 /** The checksum both the sample lockfiles and the sample registry give for a package file. */
-export function sha512(entry: string): string {
+function sha512(entry: string): string {
   return `sha512-${Buffer.from(entry).toString("base64")}`;
 }
 
@@ -99,6 +99,7 @@ export function message(
 }
 
 export const required = {
+  id: 1,
   name: "Required checks",
   status: "completed",
   conclusion: "success",

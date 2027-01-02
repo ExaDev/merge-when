@@ -170,7 +170,7 @@ jobs:
 
 ## Merging dependency updates
 
-`ExaDev/merge-when/dependency-updates` merges Dependabot's minor and patch pull requests into the default branch, but only versions that have been public for seven days. A package that was taken over is usually found out and withdrawn within that time. Anything it can't judge stays open for a person, such as updates to workflow files, dependencies from git and repositories without a lockfile.
+`ExaDev/merge-when/dependency-updates` merges Dependabot's minor and patch pull requests into the default branch, but only versions that have been public for seven days. A package that was taken over is usually found out and withdrawn within that time. Anything it can't judge stays open for a person, such as updates to workflow files, dependencies from git, npm's own `package-lock.json` and repositories without a lockfile.
 
 ```yaml
 name: Dependency updates
@@ -209,7 +209,7 @@ Each run looks at every open Dependabot pull request and merges it when all of t
 
 - Its head commit has passed every check, the workflow job named by `required-check` among them.
 - Every commit is one GitHub signed for Dependabot.
-- It changes only plain versions in `package.json`, `pnpm-workspace.yaml` and `Cargo.toml`, each together with its lockfile, and the lockfiles `pnpm-lock.yaml` (version 9), `package-lock.json` (version 3) and `Cargo.lock` (version 3 or 4).
+- It changes only plain versions in `package.json`, `pnpm-workspace.yaml` and `Cargo.toml`, each together with its lockfile, and the lockfiles `pnpm-lock.yaml` (version 9) and `Cargo.lock` (version 3 or 4).
 - No dependency moves to another major version, whether on its own or inside a group. An indirect package that changes major only because its parent was updated doesn't count.
 - Every version the lockfile did not install before, indirect ones included, was published at least `minimum-age-days` ago according to npm or crates.io, and has the checksum the registry gives for it. Security updates are no exception.
 
@@ -219,7 +219,7 @@ A version the lockfile already installs was accepted before, so it isn't dated a
 
 **To merge an urgent fix sooner**, read what the new version changes, then merge the pull request yourself, with the button or `gh pr merge <number> --rebase`. The action is not a required check, so it doesn't stand in the way.
 
-The merge is pinned to the commit that was judged. Don't use GitHub's own auto-merge on the same pull requests: it would also merge a newer commit that Dependabot pushes later, without the age check.
+The merge is pinned to the commit that was judged. The base branch may have moved on since its checks ran, so let your release wait for the checks on that branch. Don't use GitHub's own auto-merge on the same pull requests: it would also merge a newer commit that Dependabot pushes later, without the age check.
 
 | Input              | Default        | Meaning                                                                                                                              |
 | ------------------ | -------------- | ------------------------------------------------------------------------------------------------------------------------------------ |

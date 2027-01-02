@@ -152,60 +152,6 @@ function readPnpm(text: string, path: string): Lockfile {
   return { packages, uses, local, settings, members };
 }
 
-/** The lockfile version npm 7 and later write, without the older map beside it. */
-const npmLockfileVersion = 3;
-
-/** Reads a version 3 lockfile, in which every installed folder is a place of its own. */
-function readNpm(text: string, path: string): Lockfile {
-  const lockfile: unknown = JSON.parse(text);
-  if (
-    !isRecord(lockfile) ||
-    lockfile.lockfileVersion !== npmLockfileVersion ||
-    !isRecord(lockfile.packages)
-  ) {
-    throw new UnjudgeableError(`${path} is not lockfile version 3`);
-  }
-  const packages = new Map<string, PackageVersion>();
-  const uses = new Map<string, Use>();
-  const local = new Set<string>();
-  const members = new Set<string>();
-  const folder = "node_modules/";
-  for (const [place, entry] of Object.entries(lockfile.packages)) {
-    if (!isRecord(entry)) {
-      throw new UnjudgeableError(`${path} has an entry that is no package`);
-    }
-    if (!place.includes(folder)) {
-      members.add(place === "" ? "." : place);
-      continue;
-    }
-    const name =
-      typeof entry.name === "string"
-        ? entry.name
-        : place.slice(place.lastIndexOf(folder) + folder.length);
-    const version = String(entry.version);
-    const file = name.slice(name.indexOf("/") + 1);
-    const address = `https://registry.npmjs.org/${name}/-/${file}-${version}.tgz`;
-    if (
-      entry.inBundle === true ||
-      typeof entry.integrity !== "string" ||
-      !exactVersion.test(version) ||
-      (entry.resolved !== undefined && entry.resolved !== address)
-    ) {
-      // A link, another source, or a copy bundled inside its parent, which no registry dates.
-      local.add(`${place} ${JSON.stringify(entry)}`);
-      continue;
-    }
-    packages.set(`${name}@${version}`, {
-      ecosystem: "npm",
-      name,
-      version,
-      checksum: entry.integrity,
-    });
-    uses.set(place, { name, target: version, direct: false });
-  }
-  return { packages, uses, local, settings: new Map(), members };
-}
-
 const cratesIo = "registry+https://github.com/rust-lang/crates.io-index";
 const cargoPackage =
   /^name = "([^"]+)"\nversion = "([^"]+)"\n(?:source = "([^"]+)"\n)?(?:checksum = "([0-9a-f]{64})"\n)?(?:dependencies = \[\n((?: "[^"]+",\n)*)\]\n)?\n*$/;
@@ -272,6 +218,5 @@ export const lockfileReaders: ReadonlyMap<
   (text: string, path: string) => Lockfile
 > = new Map([
   ["pnpm-lock.yaml", readPnpm],
-  ["package-lock.json", readNpm],
   ["Cargo.lock", readCargo],
 ]);

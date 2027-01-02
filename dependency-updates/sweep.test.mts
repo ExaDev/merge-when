@@ -17,7 +17,6 @@ import {
   run,
   type Sample,
   sha256Bytes,
-  sha512,
   withLock,
 } from "./samples.mts";
 
@@ -223,6 +222,7 @@ await test("leaves changes that are not plain version updates to a person", asyn
     `catalogs:\n  one:\n    left: ${one}\n  two:\n    left: ${two}\n`;
   const cases: readonly (readonly [Sample["files"], RegExp])[] = [
     [{ ".github/workflows/ci.yml": ["a", "b"] }, /it changes \.github/],
+    [{ "package-lock.json": ["{}", "{}"] }, /it changes package-lock\.json/],
     [{ "package.json": patch.files["package.json"] }, /without its lockfile/],
     [
       {
@@ -304,7 +304,7 @@ await test("leaves a manifest its lockfile does not cover to a person", async ()
   );
 });
 
-await test("judges a version again when another package starts to use it", async () => {
+await test("takes a version the repository already installs as accepted", async () => {
   const packages = ["parent@1.0.0", "deep@1.9.0", "deep@2.0.0"];
   const other = { b: { deep: "2.0.0" } };
   const tree = (parent: string, deep: string): string =>
@@ -324,12 +324,7 @@ await test("judges a version again when another package starts to use it", async
     },
   });
   const parentOnly = message(["parent", "1.0.1", "patch"]);
-  await expectHeld(
-    sample(parentOnly, fourteenHoursAgo),
-    "waiting",
-    /deep 2\.0\.0/,
-  );
-  await expectMerged(sample(parentOnly, old));
+  await expectMerged(sample(parentOnly, fourteenHoursAgo));
 });
 
 await test("leaves a major one importer makes to a version another already had to a person", async () => {
@@ -378,6 +373,7 @@ await test("leaves a setting only the lockfile changes to a person", async () =>
   for (const changed of [
     after.replace("overrides:\n", "overrides:\n  ajv@<8.18.0: '>=8.18.0'\n"),
     after.replace("'>=3.1.6'", "'>=3.1.7'"),
+    after.replace("  spare@>=3.1.3 <3.1.6: '>=3.1.6'\n", ""),
     after.replace("specifier: '*'", "specifier: '>=3'"),
   ]) {
     await expectHeld(
@@ -405,7 +401,12 @@ await test("follows an alias to the package it installs", async () => {
     );
   const sample = (time: string): Sample => ({
     ...patch,
-    files: { "pnpm-lock.yaml": [tree("1.0.0"), tree("1.0.1")] },
+    files: {
+      "pnpm-lock.yaml": [
+        pnpmTree(["left@1.0.0"], { ".": { left: "1.0.0" } }, {}),
+        tree("1.0.1"),
+      ],
+    },
     registry: {
       ...patch.registry,
       [`${npm}real`]: published("real", { "4.0.0": time }),
@@ -483,6 +484,11 @@ await test("does not take a list GitHub cut short for a whole one", async () => 
   );
   await expectHeld({ ...patch, comparison: { files } }, "person", /every file/);
   await expectHeld({ ...patch, checkCount: 2 }, "failed", /every check run/);
+  await expectHeld(
+    { ...patch, checks: [required, required] },
+    "failed",
+    /every check run/,
+  );
   await expectHeld({ ...patch, statusCount: 1 }, "failed", /commit status/);
 });
 
@@ -491,11 +497,11 @@ await test("waits for checks that have not passed", async () => {
     [[], /has not run/],
     [[{ ...required, app: { slug: "another-app" } }], /has not run/],
     [
-      [required, { ...required, name: "Build", status: "in_progress" }],
+      [required, { ...required, id: 2, name: "Build", status: "in_progress" }],
       /Build has not finished/,
     ],
     [
-      [required, { ...required, name: "Lint", conclusion: "failure" }],
+      [required, { ...required, id: 2, name: "Lint", conclusion: "failure" }],
       /Lint did not pass/,
     ],
   ];
@@ -616,66 +622,5 @@ await test("sees a Cargo major where the lockfile stops naming the version", asy
     },
     "person",
     /idna moves/,
-  );
-});
-
-await test("dates the packages of an npm lockfile", async () => {
-  const lock = (
-    version: string,
-    entry: Readonly<Record<string, unknown>>,
-    lockfileVersion = 3,
-  ): string =>
-    JSON.stringify({
-      lockfileVersion,
-      packages: {
-        "": {},
-        "packages/own": { version: "1.0.0" },
-        "node_modules/own": { resolved: "packages/own", link: true },
-        "node_modules/left": {
-          version,
-          integrity: sha512(`left@${version}`),
-          ...entry,
-        },
-        "node_modules/held": { version: "1.0.0", inBundle: true },
-      },
-    });
-  const address = (version: string): string =>
-    `${npm}left/-/left-${version}.tgz`;
-  const resolved = address("1.0.1");
-  const sample = (after: string): Sample => ({
-    ...patch,
-    files: {
-      "package-lock.json": [
-        lock("1.0.0", { resolved: address("1.0.0") }),
-        after,
-      ],
-    },
-  });
-  await expectMerged(sample(lock("1.0.1", { resolved })));
-  await expectMerged(sample(lock("1.0.1", {})));
-  await expectHeld(
-    sample(lock("1.0.1", { resolved: "https://example.com/left.tgz" })),
-    "person",
-    /not from a registry/,
-  );
-  await expectHeld(
-    sample(lock("1.0.1", { resolved, integrity: "sha512-b3RoZXI=" })),
-    "person",
-    /checksum for left/,
-  );
-  await expectHeld(
-    sample(lock("1.0.1", { resolved: `${npm}right/-/right-1.0.1.tgz` })),
-    "person",
-    /not from a registry/,
-  );
-  await expectHeld(
-    sample(lock("1.0.1", { resolved: address("1.0.1"), inBundle: true })),
-    "person",
-    /not from a registry/,
-  );
-  await expectHeld(
-    sample(lock("1.0.1", { resolved }, 2)),
-    "person",
-    /lockfile version 3/,
   );
 });

@@ -168,6 +168,73 @@ jobs:
             behind
 ```
 
+## Merging dependency updates
+
+`ExaDev/merge-when/dependency-updates` merges Dependabot's minor and patch pull requests into the default branch, but only versions that have been public for seven days. A package that was taken over is usually found out and withdrawn within that time. Anything it can't judge stays open for a person, such as updates to workflow files, dependencies from git, npm's own `package-lock.json` and repositories without a lockfile.
+
+```yaml
+name: Dependency updates
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: dependency-updates
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read
+  statuses: read
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          app-id: ${{ vars.MERGE_APP_ID }}
+          private-key: ${{ secrets.MERGE_APP_PRIVATE_KEY }}
+      - uses: ExaDev/merge-when/dependency-updates@v1
+        with:
+          required-check: Required checks # the exact name of your aggregate job
+          merge-token: ${{ steps.app.outputs.token }}
+```
+
+Each run looks at every open Dependabot pull request and merges it when all of this holds:
+
+- Its head commit has passed every check, the workflow job named by `required-check` among them.
+- Every commit is one GitHub signed for Dependabot.
+- It changes only plain versions in `package.json`, `pnpm-workspace.yaml` and `Cargo.toml`, each together with its lockfile, and the lockfiles `pnpm-lock.yaml` (version 9) and `Cargo.lock` (version 3 or 4).
+- No dependency moves to another major version, whether on its own or inside a group. An indirect package that changes major only because its parent was updated doesn't count.
+- Every version the lockfile did not install before, indirect ones included, was published at least `minimum-age-days` ago according to npm or crates.io, and has the checksum the registry gives for it. Security updates are no exception.
+
+A version the lockfile already installs was accepted before, so it isn't dated again when another package starts to use it. Anything else is left open, and the log says why. Nothing is ever merged because a lookup failed: if a registry doesn't answer, or doesn't know the version, the pull request stays open and the run fails, so that somebody sees it.
+
+**A pull request that is too young is not forgotten.** The next scheduled run judges it again from the start, so it merges within one interval of its youngest version reaching the age. That is why the workflow needs a `schedule`.
+
+**To merge an urgent fix sooner**, read what the new version changes, then merge the pull request yourself, with the button or `gh pr merge <number> --rebase`. The action is not a required check, so it doesn't stand in the way.
+
+A repository whose Cargo configuration replaces crates.io with another source is left to a person too.
+
+The merge is pinned to the commit that was judged. The base branch may have moved on since its checks ran, so let your release wait for the checks on that branch. Don't use GitHub's own auto-merge on the same pull requests: it would also merge a newer commit that Dependabot pushes later, without the age check.
+
+| Input              | Default        | Meaning                                                                                                                              |
+| ------------------ | -------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `required-check`   | required       | The workflow job that must have succeeded, by its exact name; a commit status doesn't count                                          |
+| `minimum-age-days` | `7`            | How long every new version must have been public, 7 or more                                                                          |
+| `base`             | default branch | The branch a pull request must target                                                                                                |
+| `merge-method`     | `rebase`       | `rebase`, `squash` or `merge`                                                                                                        |
+| `merge-token`      | `github.token` | Performs the merge. One made with `GITHUB_TOKEN` starts no further workflow, so use a GitHub App's token where a release must follow |
+| `read-token`       | `github.token` | Reads pull requests, checks and files                                                                                                |
+| `dry-run`          | `false`        | Anything else only reports                                                                                                           |
+
+The `merged` output lists the numbers of the merged pull requests.
+
 ## Lost connections
 
 A read of GitHub's API that never got an answer, or got a gateway error (502, 503 or 504), is tried again before the run fails, as is a fetch or push whose connection failed. A write through the API is never repeated, since one that lost its answer may have been applied.

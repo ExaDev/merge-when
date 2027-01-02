@@ -16,7 +16,7 @@ export interface ChangedFile {
 
 /** What a pull request does to the repository's dependencies. */
 export interface Changes {
-  /** Every version that is new to a lockfile or newly used at some place in it, and every version Dependabot says it updated to. */
+  /** Every version that is new to a lockfile or that changed at a place in it, and every version Dependabot says it updated to. */
   readonly versions: readonly PackageVersion[];
   /** The first dependency that moves to another major version, or undefined when none does. */
   readonly major: string | undefined;
@@ -178,6 +178,24 @@ function listedUpdates(messages: readonly string[]): Listed[] {
   return listed;
 }
 
+/** Refuses a setting that a lockfile changes without the manifest it comes from, or that the lockfile did not hold before. */
+function assertSettings(
+  path: string,
+  before: Lockfile,
+  after: Lockfile,
+  changed: ReadonlySet<string>,
+): void {
+  for (const [place, { value, manifest }] of after.settings) {
+    const old = before.settings.get(place);
+    if (old?.value === value) continue;
+    if (old === undefined || !changed.has(split(path).folder + manifest)) {
+      throw new UnjudgeableError(
+        `${path} changes a setting its manifest does not: ${value}`,
+      );
+    }
+  }
+}
+
 /** What one lockfile brings in that it did not have at the same place before. */
 function lockfileChanges(
   path: string,
@@ -228,7 +246,7 @@ function named(lockfiles: readonly Lockfile[], name: string): PackageVersion[] {
 /**
  * Reads what a pull request changes.
  *
- * Lockfiles are compared place by place, not as sets of versions, so that a version one package already used is judged again when another package starts to use it. A major version is looked for in the manifests, at every place where a manifest's own dependency is resolved, and for every package Dependabot says it set out to update. An indirect package that changes major only because its parent was updated is not counted.
+ * The versions to date are those the repository does not install yet. One it already installs was accepted before. Places are compared all the same, because a major version or a link shows only where it is used. A major version is looked for in the manifests, at every place where a manifest's own dependency is resolved, and for every package Dependabot says it set out to update. An indirect package that changes major only because its parent was updated is not counted.
  * @throws an UnjudgeableError when anything other than registry versions changes.
  */
 export function readChanges(
@@ -237,6 +255,7 @@ export function readChanges(
 ): Changes {
   const listed = listedUpdates(commitMessages);
   const targeted = new Set(listed.map(({ name }) => name));
+  const changed = new Set(files.map(({ path }) => path));
   const before = new Map<string, Lockfile>();
   const after = new Map<string, Lockfile>();
   for (const file of files) {
@@ -258,6 +277,7 @@ export function readChanges(
   for (const [path, lockfile] of after) {
     const old = before.get(path);
     if (old === undefined) continue;
+    assertSettings(path, old, lockfile, changed);
     const changes = lockfileChanges(path, old, lockfile, targeted);
     versions.push(...changes.versions);
     major ??= changes.major;

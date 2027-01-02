@@ -46,7 +46,7 @@ export function pnpmTree(
       `  ${folder}:\n    dependencies:\n${Object.entries(uses)
         .map(
           ([name, version]) =>
-            `      ${name}:\n        specifier: ${version}\n        version: ${version}\n`,
+            `      ${name}:\n        specifier: '*'\n        version: ${version}\n`,
         )
         .join("")}`,
   );
@@ -118,6 +118,7 @@ export interface Sample {
   readonly checks?: readonly unknown[];
   readonly checkCount?: number;
   readonly status?: string;
+  readonly statusCount?: number;
   /** Replaces parts of the pull request when it is read again before the merge. */
   readonly changed?: Readonly<Record<string, unknown>>;
   readonly dryRun?: boolean;
@@ -148,7 +149,8 @@ export async function run(
     },
     "commits/head/status": {
       state: sample.status ?? "pending",
-      total_count: 0,
+      total_count: sample.statusCount ?? (sample.status === undefined ? 0 : 1),
+      statuses: sample.status === undefined ? [] : [{}],
     },
     "compare/main...head": {
       merge_base_commit: { sha: "base" },

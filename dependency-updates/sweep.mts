@@ -200,10 +200,16 @@ async function publishedAt(
   const time = npm
     ? textAt(answer, "time", version)
     : textAt(record, "created_at");
-  if (!fullTime.test(time) || Number.isNaN(Date.parse(time))) {
+  const date = new Date(time);
+  // JavaScript moves a day that does not exist into the next month, so the date has to come back as it was.
+  if (
+    !fullTime.test(time) ||
+    Number.isNaN(date.getTime()) ||
+    !date.toISOString().startsWith(time.slice(0, "2026-01-01T00:00:00".length))
+  ) {
     throw new TypeError(`${url} gives no full date for ${version}`);
   }
-  return new Date(time);
+  return date;
 }
 
 /** Refuses a pull request whose head commit has not passed every check, the required one among them. */
@@ -238,11 +244,15 @@ async function checksPassed(
   if (!required) {
     throw new NotYetError(`${options.requiredCheck} has not run`);
   }
-  const combined = await github(options, `commits/${commit}/status`);
-  // GitHub calls a commit without any status pending.
-  const none =
-    at(combined, "state") === "pending" && at(combined, "total_count") === 0;
-  if (!none && at(combined, "state") !== "success") {
+  const combined = await github(
+    options,
+    `commits/${commit}/status?per_page=${String(pageSize)}`,
+  );
+  const statuses = listAt(combined, "statuses");
+  if (at(combined, "total_count") !== statuses.length) {
+    throw new Error("GitHub did not list every commit status");
+  }
+  if (statuses.length > 0 && at(combined, "state") !== "success") {
     throw new NotYetError("a commit status has not passed");
   }
 }

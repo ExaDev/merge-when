@@ -211,9 +211,9 @@ Each run looks at every open Dependabot pull request and merges it when all of t
 - Every commit is one GitHub signed for Dependabot.
 - It changes only plain versions in `package.json`, `pnpm-workspace.yaml` and `Cargo.toml`, each together with its lockfile, and the lockfiles `pnpm-lock.yaml` (version 9), `package-lock.json` (version 3) and `Cargo.lock` (version 3 or 4).
 - No dependency moves to another major version, whether on its own or inside a group. An indirect package that changes major only because its parent was updated doesn't count.
-- Every version that is new to a lockfile, or that another package starts to use, indirect ones included, was published at least `minimum-age-days` ago according to npm or crates.io, and has the checksum the registry gives for it. Security updates are no exception.
+- Every version the lockfile did not install before, indirect ones included, was published at least `minimum-age-days` ago according to npm or crates.io, and has the checksum the registry gives for it. Security updates are no exception.
 
-Anything else is left open, and the log says why. Nothing is ever merged because a lookup failed: if a registry doesn't answer, or doesn't know the version, the pull request stays open and the run fails, so that somebody sees it.
+A version the lockfile already installs was accepted before, so it isn't dated again when another package starts to use it. Anything else is left open, and the log says why. Nothing is ever merged because a lookup failed: if a registry doesn't answer, or doesn't know the version, the pull request stays open and the run fails, so that somebody sees it.
 
 **A pull request that is too young is not forgotten.** The next scheduled run judges it again from the start, so it merges within one interval of its youngest version reaching the age. That is why the workflow needs a `schedule`.
 
@@ -223,7 +223,7 @@ The merge is pinned to the commit that was judged. Don't use GitHub's own auto-m
 
 | Input              | Default        | Meaning                                                                                                                              |
 | ------------------ | -------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `required-check`   | required       | The workflow job that must have succeeded                                                                                            |
+| `required-check`   | required       | The workflow job that must have succeeded, by its exact name; a commit status doesn't count                                          |
 | `minimum-age-days` | `7`            | How long every new version must have been public, 7 or more                                                                          |
 | `base`             | default branch | The branch a pull request must target                                                                                                |
 | `merge-method`     | `rebase`       | `rebase`, `squash` or `merge`                                                                                                        |

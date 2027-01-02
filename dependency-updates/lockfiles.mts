@@ -19,6 +19,13 @@ export interface Use {
   readonly direct: boolean;
 }
 
+/** A setting a lockfile repeats from a manifest. */
+export interface Setting {
+  readonly value: string;
+  /** The manifest that holds it, relative to the lockfile. */
+  readonly manifest: string;
+}
+
 /** What a lockfile installs, and where. */
 export interface Lockfile {
   /** Every package with a registry's checksum, by `name@version`. */
@@ -27,6 +34,8 @@ export interface Lockfile {
   readonly uses: ReadonlyMap<string, Use>;
   /** The text of everything else that decides what is installed, to be compared as it stands. */
   readonly local: ReadonlySet<string>;
+  /** The settings the lockfile repeats from a manifest, such as a dependency's range, by place. */
+  readonly settings: ReadonlyMap<string, Setting>;
   /** The folders whose manifests the lockfile covers, relative to its own, or undefined when it does not say. */
   readonly members: ReadonlySet<string> | undefined;
 }
@@ -63,15 +72,17 @@ function readPnpm(text: string, path: string): Lockfile {
   const packages = new Map<string, PackageVersion>();
   const uses = new Map<string, Use>();
   const local = new Set<string>();
+  const settings = new Map<string, Setting>();
   const members = new Set<string>();
   let document = 0;
   let parents: string[] = [];
   for (const line of text.split("\n")) {
     if (line === "---") document += 1;
     if (line === "---" || line.trim() === "") continue;
-    const [, indent = "", quoted, plain, raw = ""] =
-      /^( *)(?:'([^']+)'|([^\s'-].*?)):(?: (.*))?$/.exec(line) ?? [];
-    const key = quoted ?? plain;
+    const [, indent = "", quoted, doubled, plain, raw = ""] =
+      /^( *)(?:(?:'([^']+)'|"([^"]+)")|([^\s'"-].*?)):(?: (.*))?$/.exec(line) ??
+      [];
+    const key = quoted ?? doubled ?? plain;
     const value = unquote(raw);
     const depth = indent.length / indentWidth;
     if (
@@ -98,7 +109,10 @@ function readPnpm(text: string, path: string): Lockfile {
         if (depth === 1) members.add(owner);
         if (key === "version") {
           uses.set(place, { name, target: value, direct: true });
-        } else if (!["", "{}"].includes(value) && key !== "specifier") {
+        } else if (key === "specifier") {
+          const folder = owner === "." ? "" : `${owner}/`;
+          settings.set(place, { value, manifest: `${folder}package.json` });
+        } else if (!["", "{}"].includes(value)) {
           local.add(`${place} ${value}`);
         }
         break;
@@ -127,13 +141,15 @@ function readPnpm(text: string, path: string): Lockfile {
         break;
       case "catalogs":
       case "overrides":
-        // These repeat what the manifests say, which are judged themselves.
+        if (value !== "" && key !== "version") {
+          settings.set(place, { value, manifest: "pnpm-workspace.yaml" });
+        }
         break;
       default:
         if (value !== "") local.add(`${place} ${value}`);
     }
   }
-  return { packages, uses, local, members };
+  return { packages, uses, local, settings, members };
 }
 
 /** The lockfile version npm 7 and later write, without the older map beside it. */
@@ -187,7 +203,7 @@ function readNpm(text: string, path: string): Lockfile {
     });
     uses.set(place, { name, target: version, direct: false });
   }
-  return { packages, uses, local, members };
+  return { packages, uses, local, settings: new Map(), members };
 }
 
 const cratesIo = "registry+https://github.com/rust-lang/crates.io-index";
@@ -233,18 +249,21 @@ function readCargo(text: string, path: string): Lockfile {
       local.add(direct ? name : `${name} ${version} ${source}`);
     }
   }
+  const counts = new Map<string, number>();
   for (const { user, direct, need } of needs) {
-    // Cargo writes a version only where several are present, and a source only where the version is not enough either.
+    // Cargo writes a version only where several are present, and a source only where the version is not enough either. The same dependency can so be written in two ways, and is counted rather than named.
     const [name = "", version, source] = need.split(" ");
-    const present = versions.get(name) ?? [];
-    const which = version === undefined ? "" : String(present.indexOf(version));
-    uses.set([user, name, which].join(separator), {
+    const [only = ""] = versions.get(name) ?? [];
+    const slot = [user, name].join(separator);
+    const count = counts.get(slot) ?? 0;
+    counts.set(slot, count + 1);
+    uses.set([slot, count].join(separator), {
       name,
-      target: source === undefined ? (version ?? present[0] ?? "") : need,
+      target: source === undefined ? (version ?? only) : need,
       direct,
     });
   }
-  return { packages, uses, local, members: undefined };
+  return { packages, uses, local, settings: new Map(), members: undefined };
 }
 
 /** The reader for each lockfile, by file name. A reader throws an UnjudgeableError for a form it does not know. */

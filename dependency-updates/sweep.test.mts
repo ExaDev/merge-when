@@ -146,6 +146,10 @@ await test("fails, and merges nothing, when a registry does not answer in full",
     [published("other", { "1.0.1": old }), /does not describe 1\.0\.1/],
     [published("left", { "1.0.1": "soon" }), /no full date/],
     [published("left", { "1.0.1": "2000" }), /no full date/],
+    [
+      published("left", { "1.0.1": "2026-02-31T00:00:00.000Z" }),
+      /no full date/,
+    ],
   ];
   for (const [answer, reason] of cases) {
     await expectHeld(
@@ -368,6 +372,30 @@ await test("leaves a link another importer already had to a person", async () =>
   );
 });
 
+await test("leaves a setting only the lockfile changes to a person", async () => {
+  const before = pnpmLock("left@1.0.0");
+  const after = pnpmLock("left@1.0.1");
+  for (const changed of [
+    after.replace("overrides:\n", "overrides:\n  ajv@<8.18.0: '>=8.18.0'\n"),
+    after.replace("'>=3.1.6'", "'>=3.1.7'"),
+    after.replace("specifier: '*'", "specifier: '>=3'"),
+  ]) {
+    await expectHeld(
+      { ...patch, files: { "pnpm-lock.yaml": [before, changed] } },
+      "person",
+      /a setting its manifest does not/,
+    );
+  }
+});
+
+await test("reads keys in double quotes", async () => {
+  const quoted = (entry: string): string =>
+    pnpmPackage(entry).replace(/'(.*@.*)':/, '"$1":');
+  await expectMerged(
+    withLock(pnpmLock(quoted("left@1.0.0")), pnpmLock(quoted("left@1.0.1"))),
+  );
+});
+
 await test("follows an alias to the package it installs", async () => {
   const tree = (left: string): string =>
     pnpmTree(
@@ -455,6 +483,7 @@ await test("does not take a list GitHub cut short for a whole one", async () => 
   );
   await expectHeld({ ...patch, comparison: { files } }, "person", /every file/);
   await expectHeld({ ...patch, checkCount: 2 }, "failed", /every check run/);
+  await expectHeld({ ...patch, statusCount: 1 }, "failed", /commit status/);
 });
 
 await test("waits for checks that have not passed", async () => {
@@ -568,6 +597,25 @@ await test("dates the packages of a Cargo lockfile", async () => {
     },
     "person",
     /more than its versions/,
+  );
+});
+
+await test("sees a Cargo major where the lockfile stops naming the version", async () => {
+  const source =
+    'source = "registry+https://github.com/rust-lang/crates.io-index"';
+  const crate = (version: string): string =>
+    `[[package]]\nname = "idna"\nversion = "${version}"\n${source}\nchecksum = "${"ab".repeat(sha256Bytes)}"\n\n`;
+  const member = (name: string, need: string): string =>
+    `[[package]]\nname = "${name}"\nversion = "0.1.0"\ndependencies = [\n "${need}",\n]\n\n`;
+  const before = `version = 4\n\n${member("a", "idna 0.5.0")}${member("b", "idna 1.0.0")}${crate("0.5.0")}${crate("1.0.0")}`;
+  const after = `version = 4\n\n${member("a", "idna")}${member("b", "idna")}${crate("1.0.0")}`;
+  await expectHeld(
+    {
+      files: { "Cargo.lock": [before, after] },
+      message: message(["idna", "1.0.0"]),
+    },
+    "person",
+    /idna moves/,
   );
 });
 

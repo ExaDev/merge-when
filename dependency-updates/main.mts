@@ -26,8 +26,12 @@ if (!mergeMethods.includes(mergeMethod)) {
   throw new Error(`merge-method is ${mergeMethod}`);
 }
 const minimumAgeDays = Number(input("minimum-age-days"));
-if (!Number.isFinite(minimumAgeDays) || minimumAgeDays < 0) {
-  throw new Error("minimum-age-days is not a number of days");
+/** The least any caller may ask for. An urgent update is merged by hand instead. */
+const shortestAgeDays = 7;
+if (!Number.isFinite(minimumAgeDays) || minimumAgeDays < shortestAgeDays) {
+  throw new Error(
+    `minimum-age-days is not a number of at least ${String(shortestAgeDays)}`,
+  );
 }
 
 const dryRun = input("dry-run") !== "false";

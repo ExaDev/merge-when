@@ -170,7 +170,7 @@ jobs:
 
 ## Merging dependency updates
 
-`ExaDev/merge-when/dependency-updates` merges Dependabot's minor and patch pull requests into the default branch, but only versions that have been public for seven days. A package that was taken over is usually found out and withdrawn within that time.
+`ExaDev/merge-when/dependency-updates` merges Dependabot's minor and patch pull requests into the default branch, but only versions that have been public for seven days. A package that was taken over is usually found out and withdrawn within that time. Anything it can't judge stays open for a person, such as updates to workflow files, dependencies from git and repositories without a lockfile.
 
 ```yaml
 name: Dependency updates
@@ -194,17 +194,24 @@ jobs:
   merge:
     runs-on: ubuntu-latest
     steps:
+      - id: app
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          app-id: ${{ vars.MERGE_APP_ID }}
+          private-key: ${{ secrets.MERGE_APP_PRIVATE_KEY }}
       - uses: ExaDev/merge-when/dependency-updates@v1
         with:
           required-check: Required checks
+          merge-token: ${{ steps.app.outputs.token }}
 ```
 
 Each run looks at every open Dependabot pull request and merges it when all of this holds:
 
-- Its head commit has passed every check, `required-check` among them, and every commit is Dependabot's own.
-- It changes only `package.json`, `pnpm-workspace.yaml`, `Cargo.toml` and the lockfiles `pnpm-lock.yaml` (version 9), `package-lock.json` and `Cargo.lock`.
-- No dependency moves to another major version, whether on its own or inside a group.
-- Every version the lockfiles did not name before, indirect ones included, was published at least `minimum-age-days` ago, according to npm or crates.io. Security updates are no exception.
+- Its head commit has passed every check, the workflow job named by `required-check` among them.
+- Every commit is one GitHub signed for Dependabot.
+- It changes only plain versions in `package.json`, `pnpm-workspace.yaml` and `Cargo.toml`, each together with its lockfile, and the lockfiles `pnpm-lock.yaml` (version 9), `package-lock.json` (version 3) and `Cargo.lock` (version 3 or 4).
+- No dependency moves to another major version, whether on its own or inside a group. An indirect package that changes major only because its parent was updated doesn't count.
+- Every version that is new to a lockfile, indirect ones included, was published at least `minimum-age-days` ago according to npm or crates.io, and has the checksum the registry gives for it. Security updates are no exception.
 
 Anything else is left open, and the log says why. Nothing is ever merged because a lookup failed: if a registry doesn't answer, or doesn't know the version, the pull request stays open and the run fails, so that somebody sees it.
 
@@ -216,8 +223,8 @@ The merge is pinned to the commit that was judged. Don't use GitHub's own auto-m
 
 | Input              | Default        | Meaning                                                                                                                              |
 | ------------------ | -------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `required-check`   | required       | The check run that must have succeeded                                                                                               |
-| `minimum-age-days` | `7`            | How long every new version must have been public                                                                                     |
+| `required-check`   | required       | The workflow job that must have succeeded                                                                                            |
+| `minimum-age-days` | `7`            | How long every new version must have been public, 7 or more                                                                          |
 | `base`             | default branch | The branch a pull request must target                                                                                                |
 | `merge-method`     | `rebase`       | `rebase`, `squash` or `merge`                                                                                                        |
 | `merge-token`      | `github.token` | Performs the merge. One made with `GITHUB_TOKEN` starts no further workflow, so use a GitHub App's token where a release must follow |

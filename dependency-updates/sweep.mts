@@ -1,10 +1,9 @@
 import {
   type ChangedFile,
   type PackageVersion,
-  introducedVersions,
   isJudgeable,
   isRecord,
-  majorUpdate,
+  readChanges,
   UnjudgeableError,
 } from "./versions.mts";
 
@@ -47,6 +46,12 @@ export interface Outcome {
 }
 
 const dependabot = "dependabot[bot]";
+/** The account GitHub itself commits with, and signs for, when an app such as Dependabot writes through its API. */
+const githubCommitter = "web-flow";
+/** The app that reports the check runs of workflows. */
+const workflowApp = "github-actions";
+/** GitHub's comparison lists no more files than this, and does not say when it left some out. */
+const comparisonFileLimit = 300;
 const pageSize = 100;
 const requestTimeout = 30_000;
 const millisecondsPerDay = 86_400_000;
@@ -160,12 +165,12 @@ async function fileAt(
 }
 
 /**
- * When a registry says a version was published.
- * @throws when the registry does not answer, does not know the version, or has withdrawn it.
+ * When a registry says a version was published, once the registry's checksum is known to be the lockfile's, so that the date belongs to the file that will be installed.
+ * @throws when the registry does not answer in full, does not know the version, or has withdrawn it.
  */
 async function publishedAt(
   options: SweepOptions,
-  { ecosystem, name, version }: PackageVersion,
+  { ecosystem, name, version, checksum }: PackageVersion,
 ): Promise<Date> {
   const npm = ecosystem === "npm";
   const url = npm
@@ -174,13 +179,26 @@ async function publishedAt(
   const answer: unknown = JSON.parse(
     await request(options, url, { accept: "application/json" }),
   );
-  if (!npm && at(answer, "version", "yanked") !== false) {
+  const record = npm ? at(answer, "versions", version) : at(answer, "version");
+  if (
+    at(record, npm ? "name" : "crate") !== name ||
+    at(record, npm ? "version" : "num") !== version
+  ) {
+    throw new Error(`${url} does not describe ${version}`);
+  }
+  const expected = npm
+    ? textAt(record, "dist", "integrity")
+    : textAt(record, "checksum");
+  if (expected !== checksum) {
+    throw new UnjudgeableError(
+      `the lockfile's checksum for ${name} ${version} is not the registry's`,
+    );
+  }
+  if (!npm && at(record, "yanked") !== false) {
     throw new UnjudgeableError(`${name} ${version} was withdrawn`);
   }
   const published = new Date(
-    npm
-      ? textAt(answer, "time", version)
-      : textAt(answer, "version", "created_at"),
+    npm ? textAt(answer, "time", version) : textAt(record, "created_at"),
   );
   if (Number.isNaN(published.getTime())) {
     throw new TypeError(`${url} gives no date for ${version}`);
@@ -198,6 +216,10 @@ async function checksPassed(
     `commits/${commit}/check-runs`,
     "check_runs",
   );
+  const summary = await github(options, `commits/${commit}/check-runs`);
+  if (at(summary, "total_count") !== runs.length) {
+    throw new Error("GitHub did not list every check run");
+  }
   const passed = new Set(["success", "skipped", "neutral"]);
   const unfinished = runs.find((run) => at(run, "status") !== "completed");
   if (unfinished !== undefined) {
@@ -210,6 +232,7 @@ async function checksPassed(
   const required = runs.some(
     (run) =>
       at(run, "name") === options.requiredCheck &&
+      at(run, "app", "slug") === workflowApp &&
       at(run, "conclusion") === "success",
   );
   if (!required) {
@@ -224,46 +247,59 @@ async function checksPassed(
   }
 }
 
-/** The messages of a pull request's commits, once every one is known to be Dependabot's own. */
-async function dependabotMessages(
-  options: SweepOptions,
-  path: string,
-): Promise<string[]> {
-  const commits = await pages(options, `${path}/commits`);
-  return commits.map((commit) => {
-    if (
-      at(commit, "author", "login") !== dependabot ||
-      at(commit, "commit", "verification", "verified") !== true
-    ) {
-      throw new UnjudgeableError("a commit is not Dependabot's own");
-    }
-    return textAt(commit, "commit", "message");
-  });
+/** Everything between the base branch and one commit, as GitHub compares the two, which a later push cannot alter. */
+interface Comparison {
+  readonly messages: readonly string[];
+  readonly files: readonly ChangedFile[];
 }
 
-async function changedFiles(
+/** Refuses a commit that GitHub did not sign for Dependabot. GitHub signs what an app commits through its API as that app, and nobody else can commit so as Dependabot. */
+function dependabotMessage(commit: unknown): string {
+  if (
+    at(commit, "author", "login") !== dependabot ||
+    at(commit, "committer", "login") !== githubCommitter ||
+    at(commit, "commit", "verification", "verified") !== true
+  ) {
+    throw new UnjudgeableError("a commit is not Dependabot's own");
+  }
+  return textAt(commit, "commit", "message");
+}
+
+async function compare(
   options: SweepOptions,
-  path: string,
   base: string,
   head: string,
-): Promise<ChangedFile[]> {
-  const listed = await pages(options, `${path}/files`);
-  const comparison = await github(options, `compare/${base}...${head}`);
+): Promise<Comparison> {
+  const comparison = await github(
+    options,
+    `compare/${encodeURIComponent(base)}...${head}`,
+  );
+  const commits = listAt(comparison, "commits");
+  if (
+    commits.length === 0 ||
+    at(comparison, "total_commits") !== commits.length
+  ) {
+    throw new UnjudgeableError("GitHub did not list every commit");
+  }
+  const messages = commits.map(dependabotMessage);
+  const listed = listAt(comparison, "files");
+  if (listed.length === 0 || listed.length >= comparisonFileLimit) {
+    throw new UnjudgeableError("GitHub did not list every file");
+  }
   const ancestor = textAt(comparison, "merge_base_commit", "sha");
-  const changed: ChangedFile[] = [];
+  const files: ChangedFile[] = [];
   for (const file of listed) {
     const name = textAt(file, "filename");
     if (at(file, "status") !== "modified" || !isJudgeable(name)) {
       throw new UnjudgeableError(`it changes ${name}`);
     }
-    changed.push({
+    files.push({
       path: name,
       before: await fileAt(options, name, ancestor),
       after: await fileAt(options, name, head),
     });
   }
-  if (changed.length === 0) throw new UnjudgeableError("it changes no file");
-  return changed;
+  return { messages, files };
 }
 
 /** Refuses a pull request that brings in a version younger than the minimum age, however it comes in. */
@@ -283,31 +319,47 @@ async function oldEnough(
   }
 }
 
-async function judgeAndMerge(
+/** Refuses a pull request that is not an open one of this repository, at one commit, into one branch. */
+function assertSame(
   options: SweepOptions,
   pullRequest: unknown,
-  number: number,
-): Promise<string> {
-  const path = `pulls/${String(number)}`;
-  const head = textAt(pullRequest, "head", "sha");
+  head: string,
+  base: string,
+): void {
   if (at(pullRequest, "draft") !== false)
     throw new NotYetError("it is a draft");
   if (at(pullRequest, "head", "repo", "full_name") !== options.repository) {
     throw new UnjudgeableError("it comes from another repository");
   }
+  if (
+    at(pullRequest, "state") !== "open" ||
+    at(pullRequest, "head", "sha") !== head ||
+    at(pullRequest, "base", "ref") !== base
+  ) {
+    throw new NotYetError("it changed while it was being judged");
+  }
+}
+
+async function judgeAndMerge(
+  options: SweepOptions,
+  pullRequest: unknown,
+  number: number,
+  base: string,
+): Promise<string> {
+  const path = `pulls/${String(number)}`;
+  const head = textAt(pullRequest, "head", "sha");
+  assertSame(options, pullRequest, head, base);
   await checksPassed(options, head);
-  const messages = await dependabotMessages(options, path);
-  const base = textAt(pullRequest, "base", "ref");
-  const files = await changedFiles(options, path, base, head);
-  const major = majorUpdate(files, messages);
+  const { files, messages } = await compare(options, base, head);
+  const { major, versions } = readChanges(files, messages);
   if (major !== undefined) {
     throw new UnjudgeableError(`${major} moves to another major version`);
   }
-  const versions = introducedVersions(files);
   await oldEnough(options, versions);
-  const summary = `${String(versions.length)} new versions, all at least ${String(options.minimumAgeDays)} days old`;
+  const summary = `${String(versions.length)} versions, all at least ${String(options.minimumAgeDays)} days old`;
   if (options.dryRun) return `dry run, not merged: ${summary}`;
-  // GitHub refuses the merge when the head has moved, so what is merged is what was judged.
+  // The merge request names the commit, so GitHub refuses it when the head has moved. It cannot name the base branch, so that is read again just before.
+  assertSame(options, await github(options, path), head, base);
   await request(
     options,
     `${options.apiUrl}/repos/${options.repository}/${path}/merge`,
@@ -344,7 +396,12 @@ export async function sweep(
     if (at(pullRequest, "user", "login") !== dependabot) continue;
     const number = Number(at(pullRequest, "number"));
     try {
-      const reason = await judgeAndMerge(options, pullRequest, number);
+      const reason = await judgeAndMerge(
+        options,
+        pullRequest,
+        number,
+        baseBranch,
+      );
       outcomes.push({ number, verdict: "merged", reason });
     } catch (error) {
       outcomes.push({

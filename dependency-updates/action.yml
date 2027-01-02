@@ -7,10 +7,10 @@ branding:
 
 inputs:
   required-check:
-    description: Name of the check run that must have succeeded on the pull request's head commit. Every other check must have passed too.
+    description: Name of the workflow job that must have succeeded on the pull request's head commit. Point it at one aggregate job that needs every other job. Every other check that has run must have passed too.
     required: true
   minimum-age-days:
-    description: How many days ago every new version, indirect ones included, must have been published.
+    description: How many days ago every new version, indirect ones included, must have been published. 7 is the least it accepts.
     default: "7"
   base:
     description: Branch a pull request must target.

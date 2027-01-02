@@ -219,6 +219,8 @@ A version the lockfile already installs was accepted before, so it isn't dated a
 
 **To merge an urgent fix sooner**, read what the new version changes, then merge the pull request yourself, with the button or `gh pr merge <number> --rebase`. The action is not a required check, so it doesn't stand in the way.
 
+The dates come from npm and crates.io. A repository that installs the same packages from somewhere else, such as a registry of its own or a vendored folder, is dated by the public release all the same.
+
 The merge is pinned to the commit that was judged. The base branch may have moved on since its checks ran, so let your release wait for the checks on that branch. Don't use GitHub's own auto-merge on the same pull requests: it would also merge a newer commit that Dependabot pushes later, without the age check.
 
 | Input              | Default        | Meaning                                                                                                                              |

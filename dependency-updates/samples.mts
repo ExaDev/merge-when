@@ -117,6 +117,8 @@ export interface Sample {
   /** Replaces parts of GitHub's comparison. */
   readonly comparison?: Readonly<Record<string, unknown>>;
   readonly checks?: readonly unknown[];
+  /** What the checks are once the versions have been looked up, when that differs. */
+  readonly laterChecks?: readonly unknown[];
   readonly checkCount?: number;
   readonly status?: string;
   readonly statusCount?: number;
@@ -131,6 +133,7 @@ export async function run(
   sample: Sample,
 ): Promise<{ outcome: Outcome; merges: string[] }> {
   const merges: string[] = [];
+  let lookedUp = false;
   const repo = "https://api.example.com/repos/o/r/";
   const pullRequest = {
     number: 7,
@@ -190,6 +193,7 @@ export async function run(
       return Promise.resolve(answer(status, "{}"));
     }
     if (!url.startsWith(repo)) {
+      lookedUp = true;
       const found = sample.registry?.[url];
       return found === "down"
         ? Promise.reject(new Error("no answer"))
@@ -201,6 +205,12 @@ export async function run(
         sample.files[decodeURIComponent(path.slice(contents.length))];
       return Promise.resolve(
         answer(ok, sides?.[query === "ref=base" ? 0 : 1] ?? ""),
+      );
+    }
+    if (path.endsWith("/check-runs") && lookedUp && sample.laterChecks) {
+      const later = sample.laterChecks;
+      return Promise.resolve(
+        page({ total_count: later.length, check_runs: later }),
       );
     }
     return Promise.resolve(page(pages[path]));

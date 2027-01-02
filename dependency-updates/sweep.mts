@@ -249,11 +249,8 @@ async function checksPassed(
   if (!required) {
     throw new NotYetError(`${options.requiredCheck} has not run`);
   }
-  const combined = await github(
-    options,
-    `commits/${commit}/status?per_page=${String(pageSize)}`,
-  );
-  const statuses = listAt(combined, "statuses");
+  const combined = await github(options, `commits/${commit}/status`);
+  const statuses = await pages(options, `commits/${commit}/status`, "statuses");
   if (at(combined, "total_count") !== statuses.length) {
     throw new Error("GitHub did not list every commit status");
   }
@@ -373,6 +370,8 @@ async function judgeAndMerge(
   await oldEnough(options, versions);
   const summary = `${String(versions.length)} versions, all at least ${String(options.minimumAgeDays)} days old`;
   if (options.dryRun) return `dry run, not merged: ${summary}`;
+  // The lookups above take time, in which a check can be started again.
+  await checksPassed(options, head);
   // The merge request names the commit, so GitHub refuses it when the head has moved. It cannot name the base branch, so that is read again just before, and only somebody who may merge anyway could still change it.
   assertSame(options, await github(options, path), head, base);
   await request(

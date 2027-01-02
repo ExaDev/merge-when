@@ -511,6 +511,14 @@ await test("waits for checks that have not passed", async () => {
   await expectHeld({ ...patch, status: "failure" }, "waiting", /commit status/);
 });
 
+await test("waits when a check is started again during the lookups", async () => {
+  await expectHeld(
+    { ...patch, laterChecks: [{ ...required, status: "in_progress" }] },
+    "waiting",
+    /has not finished/,
+  );
+});
+
 await test("waits when the pull request changes before the merge", async () => {
   for (const changed of [
     { base: { ref: "release" } },

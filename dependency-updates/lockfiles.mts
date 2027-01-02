@@ -70,7 +70,7 @@ function readPnpm(text: string, path: string): Lockfile {
     if (line === "---") document += 1;
     if (line === "---" || line.trim() === "") continue;
     const [, indent = "", quoted, plain, raw = ""] =
-      /^( *)(?:'([^']+)'|([^\s'-]\S*?)):(?: (.*))?$/.exec(line) ?? [];
+      /^( *)(?:'([^']+)'|([^\s'-].*?)):(?: (.*))?$/.exec(line) ?? [];
     const key = quoted ?? plain;
     const value = unquote(raw);
     const depth = indent.length / indentWidth;

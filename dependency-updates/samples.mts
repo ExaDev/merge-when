@@ -56,7 +56,7 @@ export function pnpmTree(
         .map(([name, version]) => `      ${name}: ${version}\n`)
         .join("")}    transitivePeerDependencies:\n      - supports-color\n`,
   );
-  return `lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n\nimporters:\n\n${importerLines.join("\n")}\npackages:\n\n${blocks.join("\n")}\nsnapshots:\n\n${snapshotLines.join("\n")}\n  'ignored@9.9.9': {}\n`;
+  return `lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n\noverrides:\n  spare@>=3.1.3 <3.1.6: '>=3.1.6'\n\nimporters:\n\n${importerLines.join("\n")}\npackages:\n\n${blocks.join("\n")}\nsnapshots:\n\n${snapshotLines.join("\n")}\n  'ignored@9.9.9': {}\n`;
 }
 
 export function manifest(
